@@ -1,25 +1,57 @@
-import React from 'react';
-import { View, StyleSheet } from 'react-native';
+import React, { useMemo } from 'react';
+import { View, StyleSheet, Pressable, Text, ActivityIndicator } from 'react-native';
 import { Canvas } from '@react-three/fiber/native';
 import { GestureDetector } from 'react-native-gesture-handler';
+import { useRouter } from 'expo-router';
 import { Sala } from '@/components/cenario/Sala';
 import { Estante } from '@/components/cenario/Estante';
 import { Janela } from '@/components/cenario/Janela';
 import { CameraControlada } from '@/components/cenario/CameraControlada';
+import { DetectorToque } from '@/components/cenario/DetectorToque';
+import { PainelAcaoLivro } from '@/components/livro/PainelAcaoLivro';
 import { useControleCamera } from '@/hooks/useControleCamera';
+import { useImportarPdf } from '@/hooks/useImportarPdf';
+import { ProcessadorPdf } from '@/components/pdf/ProcessadorPdf';
+import { useBibliotecaStore } from '@/stores/useBibliotecaStore';
 
 export default function TelaInicial() {
-  const { yaw, pitch, gestoPan } = useControleCamera();
+  const router = useRouter();
+  const { yaw, pitch, gestoComposto, toque } = useControleCamera();
+
+  const livroSelecionadoId = useBibliotecaStore((state) => state.livroSelecionadoId);
+  const todosLivros = useBibliotecaStore((state) => state.livros);
+  const selecionarLivro = useBibliotecaStore((state) => state.selecionarLivro);
+
+  const livroSelecionado = useMemo(
+    () => todosLivros.find((l) => l.id === livroSelecionadoId) ?? null,
+    [todosLivros, livroSelecionadoId]
+  );
+
+  const {
+    processando,
+    arquivoPendente,
+    selecionarArquivo,
+    finalizarImportacao,
+    cancelarImportacao,
+  } = useImportarPdf();
+
+  function tratarLivroTocado(livroId: string) {
+    selecionarLivro(livroId);
+  }
+
+  function tratarLer() {
+    if (!livroSelecionado) return;
+    router.push(`/leitura/${livroSelecionado.id}`);
+  }
+
+  function tratarGuardar() {
+    selecionarLivro(null);
+  }
 
   return (
-    <GestureDetector gesture={gestoPan}>
+    <GestureDetector gesture={gestoComposto}>
       <View style={styles.container}>
-        <Canvas
-          shadows
-          camera={{ fov: 60 }}
-          style={styles.canvas}
-          pointerEvents="none"
-        >
+        <Canvas shadows camera={{ fov: 60 }} style={styles.canvas}>
           <ambientLight intensity={1.4} color="#FFE8C2" />
           <pointLight position={[0, 3, 0]} intensity={1.2} color="#FFD9A0" />
           <pointLight position={[-1.5, 1.5, 1]} intensity={0.6} color="#FFF3DD" />
@@ -28,7 +60,38 @@ export default function TelaInicial() {
           <Estante />
           <Janela />
           <CameraControlada yaw={yaw} pitch={pitch} />
+          <DetectorToque toque={toque} onLivroTocado={tratarLivroTocado} />
         </Canvas>
+
+        {!livroSelecionado && (
+          <Pressable
+            style={styles.botaoAdicionar}
+            onPress={selecionarArquivo}
+            disabled={processando}
+          >
+            {processando ? (
+              <ActivityIndicator color="#fff" />
+            ) : (
+              <Text style={styles.textoBotao}>+ Adicionar Livro</Text>
+            )}
+          </Pressable>
+        )}
+
+        {livroSelecionado && (
+          <PainelAcaoLivro
+            livro={livroSelecionado}
+            onLer={tratarLer}
+            onGuardar={tratarGuardar}
+          />
+        )}
+
+        {arquivoPendente && (
+          <ProcessadorPdf
+            caminhoArquivo={arquivoPendente.caminho}
+            onConcluido={finalizarImportacao}
+            onErro={cancelarImportacao}
+          />
+        )}
       </View>
     </GestureDetector>
   );
@@ -41,5 +104,19 @@ const styles = StyleSheet.create({
   },
   canvas: {
     flex: 1,
+  },
+  botaoAdicionar: {
+    position: 'absolute',
+    bottom: 40,
+    alignSelf: 'center',
+    backgroundColor: 'rgba(0,0,0,0.7)',
+    paddingHorizontal: 20,
+    paddingVertical: 12,
+    borderRadius: 24,
+  },
+  textoBotao: {
+    color: '#EFE6D8',
+    fontSize: 14,
+    fontWeight: '600',
   },
 });

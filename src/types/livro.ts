@@ -5,7 +5,11 @@ export interface Livro {
   id: string;
   titulo: string;
   autor: string;
-  cor: CorLivro;
-  espessura: number;
+  corLombada: string; // cor média extraída da capa, ex: "#8B5E34"
+  numeroPaginas: number;
+  espessura: number; // calculada a partir do número de páginas
   altura: number;
+  caminhoArquivoPdf: string; // caminho local do PDF copiado
+  caminhoImagemCapa: string; // caminho local da imagem da capa gerada
+  estanteId: string;
 }

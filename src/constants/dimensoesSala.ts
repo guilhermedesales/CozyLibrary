@@ -22,3 +22,8 @@ export const LIMITES_CAMERA = {
   pitchMin: -Math.PI / 4,
   pitchMax: Math.PI / 4,
 };
+
+// Posição/rotação do livro quando selecionado, em coordenadas LOCAIS
+// dentro do grupo da estante (que já está deslocado em z: -2.6)
+export const POSICAO_DESTAQUE_LIVRO: [number, number, number] = [0, 0.5, 2.6];
+export const ROTACAO_DESTAQUE_LIVRO = -Math.PI / 2;
