@@ -21,15 +21,6 @@ interface LivroInteragivelProps {
   rotacaoLivroX: SharedValue<number>;
 }
 
-// Eixos locais do livro (sem rotação, como ele fica na estante):
-// X = espessura (fina, lombada visível de frente, Z+)
-// Y = altura
-// Z = profundidade (da lombada até a borda das páginas). Z+ = lombada (visível na sala). Z- = borda das páginas (voltada pra dentro da estante).
-// Quando selecionado, o grupo gira para que o eixo X+ fique de frente para a câmera —
-// nesse momento, a face X+ mostra a capa (imagem real do PDF). A partir
-// daí, rotacaoLivroY/rotacaoLivroX (controladas por arrasto) somam uma
-// rotação extra, permitindo girar o livro livremente como um objeto 3D.
-
 const PROFUNDIDADE_LIVRO = 0.3;
 const ESPESSURA_CAPA = 0.005;
 const ESPESSURA_LOMBADA = 0.010;
@@ -104,6 +95,7 @@ function Lombada({ livro, zCentroLombada }: { livro: LivroType; zCentroLombada: 
   if (!livro.caminhoImagemLombada) {
     return <LombadaSolida livro={livro} zCentroLombada={zCentroLombada} />;
   }
+
   return (
     <Suspense fallback={<LombadaSolida livro={livro} zCentroLombada={zCentroLombada} />}>
       <LombadaTexturizada livro={livro} zCentroLombada={zCentroLombada} />
@@ -111,8 +103,6 @@ function Lombada({ livro, zCentroLombada }: { livro: LivroType; zCentroLombada: 
   );
 }
 
-// Capa frontal/traseira com amassados sutis únicos por livro (seed
-// diferente por face, então frente e verso não ficam idênticos).
 function FaceCapa({
   livro,
   x,
@@ -144,10 +134,6 @@ function FaceCapa({
   );
 }
 
-// Bloco de papel com textura de "blocos de páginas" (poucos grupos, com
-// juntas irregulares) nas 3 faces onde ele fica exposto: topo (+Y),
-// base (-Y) e borda das páginas (-Z). As faces escondidas pelas
-// capas/lombada continuam com cor sólida simples.
 function BlocoPapel({
   livro,
   espessuraPapel,

@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { Livro } from '@/types/livro';
+import { ConfiguracaoLombada, Livro } from '@/types/livro';
 
 interface Estante {
   id: string;
@@ -14,6 +14,11 @@ interface BibliotecaState {
   adicionarLivro: (livro: Livro) => void;
   removerLivro: (livroId: string) => void;
   selecionarLivro: (livroId: string | null) => void;
+  salvarEdicaoLombada: (
+    livroId: string,
+    configuracao: ConfiguracaoLombada,
+    novoCaminhoImagemLombada: string
+  ) => void;
 }
 
 export const useBibliotecaStore = create<BibliotecaState>((set) => ({
@@ -43,4 +48,17 @@ export const useBibliotecaStore = create<BibliotecaState>((set) => ({
     })),
 
   selecionarLivro: (livroId) => set({ livroSelecionadoId: livroId }),
+
+  salvarEdicaoLombada: (livroId, configuracao, novoCaminhoImagemLombada) =>
+    set((state) => ({
+      livros: state.livros.map((livro) =>
+        livro.id === livroId
+          ? {
+              ...livro,
+              configuracaoLombada: configuracao,
+              caminhoImagemLombada: novoCaminhoImagemLombada,
+            }
+          : livro
+      ),
+    })),
 }));

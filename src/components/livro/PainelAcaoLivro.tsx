@@ -6,9 +6,10 @@ interface PainelAcaoLivroProps {
   livro: Livro;
   onLer: () => void;
   onGuardar: () => void;
+  onEditarLombada: () => void;
 }
 
-export function PainelAcaoLivro({ livro, onLer, onGuardar }: PainelAcaoLivroProps) {
+export function PainelAcaoLivro({ livro, onLer, onGuardar, onEditarLombada }: PainelAcaoLivroProps) {
   return (
     <View style={styles.container} pointerEvents="box-none">
       <View style={styles.painel}>
@@ -25,6 +26,10 @@ export function PainelAcaoLivro({ livro, onLer, onGuardar }: PainelAcaoLivroProp
             <Text style={styles.textoBotao}>Guardar</Text>
           </Pressable>
         </View>
+
+        <Pressable style={styles.botaoEditarLombada} onPress={onEditarLombada}>
+          <Text style={styles.textoBotaoEditarLombada}>Editar lombada</Text>
+        </Pressable>
       </View>
     </View>
   );
@@ -77,5 +82,15 @@ const styles = StyleSheet.create({
     color: '#fff',
     fontWeight: '600',
     fontSize: 14,
+  },
+  botaoEditarLombada: {
+    marginTop: 12,
+    paddingVertical: 6,
+  },
+  textoBotaoEditarLombada: {
+    color: 'rgba(239,230,216,0.7)',
+    fontSize: 12,
+    fontWeight: '600',
+    textDecorationLine: 'underline',
   },
 });

@@ -60,6 +60,11 @@ export default function TelaInicial() {
     selecionarLivro(null);
   }
 
+  function tratarEditarLombada() {
+    if (!livroSelecionado) return;
+    router.push(`/edicao-lombada/${livroSelecionado.id}`);
+  }
+
   return (
     <GestureDetector gesture={gestoComposto}>
       <View style={styles.container}>
@@ -94,6 +99,7 @@ export default function TelaInicial() {
             livro={livroSelecionado}
             onLer={tratarLer}
             onGuardar={tratarGuardar}
+            onEditarLombada={tratarEditarLombada}
           />
         )}
 
