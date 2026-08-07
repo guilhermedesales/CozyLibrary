@@ -3,6 +3,7 @@ import { LivroInteragivel } from './LivroInteragivel';
 import { useBibliotecaStore } from '@/stores/useBibliotecaStore';
 
 const LARGURA_UTIL_PRATELEIRA = 1.7;
+const OFFSET_Z_ESTANTE = -2.6; // mesma posição que o grupo da estante tinha
 
 export function Estante() {
   const todosLivros = useBibliotecaStore((state) => state.livros);
@@ -29,20 +30,27 @@ export function Estante() {
   }, [livros]);
 
   return (
-    <group position={[0, 0, -2.6]}>
-      <mesh position={[0, 1, 0]} castShadow receiveShadow>
-        <boxGeometry args={[2, 2, 0.4]} />
-        <meshStandardMaterial color="#5C3A1E" flatShading />
-      </mesh>
+    <>
+      <group position={[0, 0, OFFSET_Z_ESTANTE]}>
+        <mesh position={[0, 1, 0]} castShadow receiveShadow>
+          <boxGeometry args={[2, 2, 0.4]} />
+          <meshStandardMaterial color="#5C3A1E" flatShading />
+        </mesh>
 
-      <mesh position={[0, 0.75, 0.05]} castShadow>
-        <boxGeometry args={[1.85, 0.05, 0.35]} />
-        <meshStandardMaterial color="#3E2612" flatShading />
-      </mesh>
+        <mesh position={[0, 0.75, 0.05]} castShadow>
+          <boxGeometry args={[1.85, 0.05, 0.35]} />
+          <meshStandardMaterial color="#3E2612" flatShading />
+        </mesh>
+      </group>
 
       {livros.map((livro, i) => (
-        <LivroInteragivel key={livro.id} livro={livro} posicaoX={posicoesLivros[i]} />
+        <LivroInteragivel
+          key={livro.id}
+          livro={livro}
+          posicaoXMundo={posicoesLivros[i]}
+          offsetZMundo={OFFSET_Z_ESTANTE}
+        />
       ))}
-    </group>
+    </>
   );
 }
