@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { View, StyleSheet, Pressable, Text, ActivityIndicator } from 'react-native';
 import { Canvas } from '@react-three/fiber/native';
 import { GestureDetector } from 'react-native-gesture-handler';
@@ -16,7 +16,15 @@ import { useBibliotecaStore } from '@/stores/useBibliotecaStore';
 
 export default function TelaInicial() {
   const router = useRouter();
-  const { yaw, pitch, gestoComposto, toque } = useControleCamera();
+  const {
+    yaw,
+    pitch,
+    gestoComposto,
+    toque,
+    rotacaoLivroY,
+    rotacaoLivroX,
+    definirModoRotacaoLivro,
+  } = useControleCamera();
 
   const livroSelecionadoId = useBibliotecaStore((state) => state.livroSelecionadoId);
   const todosLivros = useBibliotecaStore((state) => state.livros);
@@ -26,6 +34,13 @@ export default function TelaInicial() {
     () => todosLivros.find((l) => l.id === livroSelecionadoId) ?? null,
     [todosLivros, livroSelecionadoId]
   );
+
+  // Alterna o modo do gesto de pan (câmera vs. girar o livro) sempre que
+  // a seleção muda, e reseta a rotação manual pra o livro novo sempre
+  // começar de frente, mostrando a capa.
+  useEffect(() => {
+    definirModoRotacaoLivro(!!livroSelecionado);
+  }, [livroSelecionado]);
 
   const {
     processando,
@@ -57,7 +72,7 @@ export default function TelaInicial() {
           <pointLight position={[-1.5, 1.5, 1]} intensity={0.6} color="#FFF3DD" />
 
           <Sala />
-          <Estante />
+          <Estante rotacaoLivroY={rotacaoLivroY} rotacaoLivroX={rotacaoLivroX} />
           <Janela />
           <CameraControlada yaw={yaw} pitch={pitch} />
           <DetectorToque toque={toque} onLivroTocado={tratarLivroTocado} />

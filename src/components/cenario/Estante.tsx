@@ -1,11 +1,17 @@
 import React, { useMemo } from 'react';
+import { SharedValue } from 'react-native-reanimated';
 import { LivroInteragivel } from './LivroInteragivel';
 import { useBibliotecaStore } from '@/stores/useBibliotecaStore';
 
 const LARGURA_UTIL_PRATELEIRA = 1.7;
 const OFFSET_Z_ESTANTE = -2.6; // mesma posição que o grupo da estante tinha
 
-export function Estante() {
+interface EstanteProps {
+  rotacaoLivroY: SharedValue<number>;
+  rotacaoLivroX: SharedValue<number>;
+}
+
+export function Estante({ rotacaoLivroY, rotacaoLivroX }: EstanteProps) {
   const todosLivros = useBibliotecaStore((state) => state.livros);
 
   const livros = useMemo(
@@ -49,6 +55,8 @@ export function Estante() {
           livro={livro}
           posicaoXMundo={posicoesLivros[i]}
           offsetZMundo={OFFSET_Z_ESTANTE}
+          rotacaoLivroY={rotacaoLivroY}
+          rotacaoLivroX={rotacaoLivroX}
         />
       ))}
     </>
