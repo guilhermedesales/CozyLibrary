@@ -34,3 +34,14 @@ export async function salvarImagemCapa(
   await arquivoCapa.write(dadosLimpos, { encoding: 'base64' });
   return arquivoCapa.uri;
 }
+
+export async function salvarImagemLombada(
+  base64: string,
+  idLivro: string
+): Promise<string> {
+  await garantirPastas();
+  const dadosLimpos = base64.replace(/^data:image\/\w+;base64,/, '');
+  const arquivoLombada = new File(pastaCapas, `${idLivro}-lombada.jpg`);
+  await arquivoLombada.write(dadosLimpos, { encoding: 'base64' });
+  return arquivoLombada.uri;
+}

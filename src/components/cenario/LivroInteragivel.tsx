@@ -25,15 +25,64 @@ interface LivroInteragivelProps {
 // rotação extra, permitindo girar o livro livremente como um objeto 3D.
 
 const PROFUNDIDADE_LIVRO = 0.3;
-
-// Espessura da "casca" de capa dura em X (o quanto ela é mais grossa que
-// o miolo de papel visto de frente/trás).
 const ESPESSURA_CAPA = 0.01;
-// Profundidade da lombada em Z (a peça que liga as duas capas).
 const ESPESSURA_LOMBADA = 0.025;
-// Quanto o bloco de papel fica recuado em relação à borda das páginas
-// (fore-edge), simulando a capa "sobrando" para fora nessa borda.
 const RECUO_PAPEL_BORDA = 0.012;
+
+// Lombada com textura real (fatia da capa esticada + título), carregada
+// sob demanda. A textura só é aplicada na face externa da caixa
+// (material-4 = face +Z, a única visível na estante); as outras 5 faces
+// continuam com a cor sólida, já que nunca aparecem.
+function LombadaTexturizada({
+  livro,
+  zCentroLombada,
+}: {
+  livro: LivroType;
+  zCentroLombada: number;
+}) {
+  const textura = useTexture(livro.caminhoImagemLombada!);
+
+  return (
+    <mesh castShadow position={[0, 0, zCentroLombada]} userData={{ livroId: livro.id }}>
+      <boxGeometry args={[livro.espessura, livro.altura, ESPESSURA_LOMBADA]} />
+      <meshStandardMaterial attach="material-0" color={livro.corLombada} flatShading />
+      <meshStandardMaterial attach="material-1" color={livro.corLombada} flatShading />
+      <meshStandardMaterial attach="material-2" color={livro.corLombada} flatShading />
+      <meshStandardMaterial attach="material-3" color={livro.corLombada} flatShading />
+      <meshStandardMaterial attach="material-4" map={textura} toneMapped={false} />
+      <meshStandardMaterial attach="material-5" color={livro.corLombada} flatShading />
+    </mesh>
+  );
+}
+
+// Fallback: cor sólida (comportamento antigo). Usado enquanto a textura
+// carrega, e também como caso definitivo para livros importados antes
+// dessa feature (sem caminhoImagemLombada).
+function LombadaSolida({
+  livro,
+  zCentroLombada,
+}: {
+  livro: LivroType;
+  zCentroLombada: number;
+}) {
+  return (
+    <mesh castShadow position={[0, 0, zCentroLombada]} userData={{ livroId: livro.id }}>
+      <boxGeometry args={[livro.espessura, livro.altura, ESPESSURA_LOMBADA]} />
+      <meshStandardMaterial color={livro.corLombada} flatShading />
+    </mesh>
+  );
+}
+
+function Lombada({ livro, zCentroLombada }: { livro: LivroType; zCentroLombada: number }) {
+  if (!livro.caminhoImagemLombada) {
+    return <LombadaSolida livro={livro} zCentroLombada={zCentroLombada} />;
+  }
+  return (
+    <Suspense fallback={<LombadaSolida livro={livro} zCentroLombada={zCentroLombada} />}>
+      <LombadaTexturizada livro={livro} zCentroLombada={zCentroLombada} />
+    </Suspense>
+  );
+}
 
 function CorpoLivro({ livro }: { livro: LivroType }) {
   const medidas = useMemo(() => {
@@ -41,10 +90,8 @@ function CorpoLivro({ livro }: { livro: LivroType }) {
     const profundidadeCapas = PROFUNDIDADE_LIVRO - ESPESSURA_LOMBADA;
     const profundidadePapel = profundidadeCapas - RECUO_PAPEL_BORDA;
 
-    // Z é medido do centro do livro. A lombada fica colada na borda Z+.
     const zCentroLombada = PROFUNDIDADE_LIVRO / 2 - ESPESSURA_LOMBADA / 2;
     const zCentroCapas = -ESPESSURA_LOMBADA / 2;
-    // Papel fica flush com a lombada do lado Z+ e recuado do lado Z-.
     const zCentroPapel = zCentroCapas + RECUO_PAPEL_BORDA / 2;
     const xCapaFrontal = livro.espessura / 2 - ESPESSURA_CAPA / 2;
 
@@ -61,15 +108,7 @@ function CorpoLivro({ livro }: { livro: LivroType }) {
 
   return (
     <group userData={{ livroId: livro.id }}>
-      {/* Lombada: liga as duas capas na borda de trás do livro */}
-      <mesh
-        castShadow
-        position={[0, 0, medidas.zCentroLombada]}
-        userData={{ livroId: livro.id }}
-      >
-        <boxGeometry args={[livro.espessura, livro.altura, ESPESSURA_LOMBADA]} />
-        <meshStandardMaterial color={livro.corLombada} flatShading />
-      </mesh>
+      <Lombada livro={livro} zCentroLombada={medidas.zCentroLombada} />
 
       {/* Capa frontal (face X+, onde a imagem da capa é colada por cima) */}
       <mesh

@@ -6,11 +6,13 @@ import { File } from 'expo-file-system';
 interface ResultadoProcessamento {
   numeroPaginas: number;
   imagemCapaBase64: string;
+  imagemLombadaBase64: string;
   corMedia: string;
 }
 
 interface ProcessadorPdfProps {
   caminhoArquivo: string;
+  titulo: string;
   onConcluido: (resultado: ResultadoProcessamento) => void;
   onErro: (mensagem: string) => void;
 }
@@ -37,6 +39,10 @@ const HTML_PDFJS = `
       pdfjsLib.GlobalWorkerOptions.workerSrc =
         'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 
+      const LARGURA_LOMBADA_PX = 46;
+      const LARGURA_TIRA_ORIGEM_PX = 16;
+      const PADDING_TEXTO_PX = 10;
+
       function calcularCorMedia(imageData) {
         let r = 0, g = 0, b = 0, total = 0;
         const dados = imageData.data;
@@ -50,11 +56,65 @@ const HTML_PDFJS = `
         g = Math.round(g / total);
         b = Math.round(b / total);
         const paraHex = (v) => v.toString(16).padStart(2, '0');
-        return '#' + paraHex(r) + paraHex(g) + paraHex(b);
+        return { hex: '#' + paraHex(r) + paraHex(g) + paraHex(b), r, g, b };
       }
 
-      async function processar(base64Pdf) {
+      function corTextoContraste(r, g, b) {
+        // Fórmula padrão de luminância percebida (YIQ)
+        const luminancia = (r * 299 + g * 587 + b * 114) / 1000;
+        return luminancia > 150 ? '#2A1D12' : '#F5EFE3';
+      }
+
+      function truncarTexto(contexto, texto, larguraMaxima) {
+        if (contexto.measureText(texto).width <= larguraMaxima) return texto;
+        let cortado = texto;
+        while (cortado.length > 1 && contexto.measureText(cortado + '…').width > larguraMaxima) {
+          cortado = cortado.slice(0, -1);
+        }
+        return cortado + '…';
+      }
+
+      function gerarImagemLombada(canvasCapa, corMedia, titulo) {
+        const canvasLombada = document.createElement('canvas');
+        canvasLombada.width = LARGURA_LOMBADA_PX;
+        canvasLombada.height = canvasCapa.height;
+        const ctx = canvasLombada.getContext('2d');
+
+        // Fatia fina da borda esquerda da capa, esticada para preencher
+        // a largura toda da lombada — mantém padrões/cores reais da
+        // capa em vez de uma cor média chapada.
+        ctx.drawImage(
+          canvasCapa,
+          0, 0, LARGURA_TIRA_ORIGEM_PX, canvasCapa.height,
+          0, 0, canvasLombada.width, canvasLombada.height
+        );
+
+        // Título rotacionado, como texto de lombada de verdade.
+        const corTexto = corTextoContraste(corMedia.r, corMedia.g, corMedia.b);
+        ctx.save();
+        ctx.translate(canvasLombada.width / 2, canvasLombada.height / 2);
+        ctx.rotate(-Math.PI / 2);
+
+        const tamanhoFonte = Math.max(14, Math.round(canvasLombada.width * 0.42));
+        ctx.font = 'bold ' + tamanhoFonte + 'px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = corTexto;
+        ctx.shadowColor = 'rgba(0,0,0,0.35)';
+        ctx.shadowBlur = 3;
+
+        const larguraMaximaTexto = canvasLombada.height - PADDING_TEXTO_PX * 2;
+        const textoFinal = truncarTexto(ctx, titulo, larguraMaximaTexto);
+        ctx.fillText(textoFinal, 0, 0);
+        ctx.restore();
+
+        return canvasLombada.toDataURL('image/jpeg', 0.85);
+      }
+
+      async function processar(mensagemBruta) {
         try {
+          const { base64: base64Pdf, titulo } = JSON.parse(mensagemBruta);
+
           const dadosBinarios = atob(base64Pdf);
           const bytes = new Uint8Array(dadosBinarios.length);
           for (let i = 0; i < dadosBinarios.length; i++) {
@@ -76,12 +136,14 @@ const HTML_PDFJS = `
           const imagemCapaBase64 = canvas.toDataURL('image/jpeg', 0.7);
           const imageData = contexto.getImageData(0, 0, canvas.width, canvas.height);
           const corMedia = calcularCorMedia(imageData);
+          const imagemLombadaBase64 = gerarImagemLombada(canvas, corMedia, titulo || '');
 
           window.ReactNativeWebView.postMessage(JSON.stringify({
             sucesso: true,
             numeroPaginas,
             imagemCapaBase64,
-            corMedia,
+            imagemLombadaBase64,
+            corMedia: corMedia.hex,
           }));
         } catch (erro) {
           avisarErro('Erro ao processar PDF: ' + erro.message);
@@ -102,6 +164,7 @@ const HTML_PDFJS = `
 
 export function ProcessadorPdf({
   caminhoArquivo,
+  titulo,
   onConcluido,
   onErro,
 }: ProcessadorPdfProps) {
@@ -122,7 +185,7 @@ export function ProcessadorPdf({
 
     const arquivo = new File(caminhoArquivo);
     const base64 = await arquivo.base64();
-    webviewRef.current?.postMessage(base64);
+    webviewRef.current?.postMessage(JSON.stringify({ base64, titulo }));
   }
 
   function tratarMensagem(evento: WebViewMessageEvent) {
@@ -138,6 +201,7 @@ export function ProcessadorPdf({
         onConcluido({
           numeroPaginas: dados.numeroPaginas,
           imagemCapaBase64: dados.imagemCapaBase64,
+          imagemLombadaBase64: dados.imagemLombadaBase64,
           corMedia: dados.corMedia,
         });
       } else {

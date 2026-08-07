@@ -35,9 +35,6 @@ export default function TelaInicial() {
     [todosLivros, livroSelecionadoId]
   );
 
-  // Alterna o modo do gesto de pan (câmera vs. girar o livro) sempre que
-  // a seleção muda, e reseta a rotação manual pra o livro novo sempre
-  // começar de frente, mostrando a capa.
   useEffect(() => {
     definirModoRotacaoLivro(!!livroSelecionado);
   }, [livroSelecionado]);
@@ -103,6 +100,7 @@ export default function TelaInicial() {
         {arquivoPendente && (
           <ProcessadorPdf
             caminhoArquivo={arquivoPendente.caminho}
+            titulo={arquivoPendente.titulo}
             onConcluido={finalizarImportacao}
             onErro={cancelarImportacao}
           />
