@@ -43,6 +43,35 @@ const HTML_PDFJS = `
       const LARGURA_TIRA_ORIGEM_PX = 16;
       const PADDING_TEXTO_PX = 10;
 
+      // Crop cego de margem fixa nas capas renderizadas: a maioria dos
+      // PDFs de capa (principalmente exportados de forma "solta" numa
+      // página maior) tem uma borda/fundo em volta da arte real. Um
+      // corte de 4% de cada lado aproxima a arte da borda do livro sem
+      // precisar de detecção de bordas de verdade.
+      const PROPORCAO_CROP_CAPA = 0.05;
+
+      function cortarMargemCanvas(canvasOrigem, proporcao) {
+        const corteX = Math.round(canvasOrigem.width * proporcao);
+        const corteY = Math.round(canvasOrigem.height * proporcao);
+        const larguraCortada = canvasOrigem.width - corteX * 2;
+        const alturaCortada = canvasOrigem.height - corteY * 2;
+
+        if (larguraCortada <= 0 || alturaCortada <= 0) {
+          return canvasOrigem;
+        }
+
+        const canvasCortado = document.createElement('canvas');
+        canvasCortado.width = larguraCortada;
+        canvasCortado.height = alturaCortada;
+        const ctx = canvasCortado.getContext('2d');
+        ctx.drawImage(
+          canvasOrigem,
+          corteX, corteY, larguraCortada, alturaCortada,
+          0, 0, larguraCortada, alturaCortada
+        );
+        return canvasCortado;
+      }
+
       function calcularCorMedia(imageData) {
         let r = 0, g = 0, b = 0, total = 0;
         const dados = imageData.data;
@@ -80,9 +109,9 @@ const HTML_PDFJS = `
         canvasLombada.height = canvasCapa.height;
         const ctx = canvasLombada.getContext('2d');
 
-        // Fatia fina da borda esquerda da capa, esticada para preencher
-        // a largura toda da lombada — mantém padrões/cores reais da
-        // capa em vez de uma cor média chapada.
+        // Fatia fina da borda esquerda da capa (já cortada), esticada
+        // para preencher a largura toda da lombada — mantém
+        // padrões/cores reais da capa em vez de uma cor média chapada.
         ctx.drawImage(
           canvasCapa,
           0, 0, LARGURA_TIRA_ORIGEM_PX, canvasCapa.height,
@@ -133,10 +162,15 @@ const HTML_PDFJS = `
 
           await pagina.render({ canvasContext: contexto, viewport }).promise;
 
-          const imagemCapaBase64 = canvas.toDataURL('image/jpeg', 0.7);
-          const imageData = contexto.getImageData(0, 0, canvas.width, canvas.height);
+          // Corta a margem fixa da página renderizada antes de gerar
+          // capa e lombada, pra arte ficar mais colada na borda.
+          const canvasCortado = cortarMargemCanvas(canvas, PROPORCAO_CROP_CAPA);
+          const contextoCortado = canvasCortado.getContext('2d');
+
+          const imagemCapaBase64 = canvasCortado.toDataURL('image/jpeg', 0.7);
+          const imageData = contextoCortado.getImageData(0, 0, canvasCortado.width, canvasCortado.height);
           const corMedia = calcularCorMedia(imageData);
-          const imagemLombadaBase64 = gerarImagemLombada(canvas, corMedia, titulo || '');
+          const imagemLombadaBase64 = gerarImagemLombada(canvasCortado, corMedia, titulo || '');
 
           window.ReactNativeWebView.postMessage(JSON.stringify({
             sucesso: true,
