@@ -43,34 +43,155 @@ const HTML_PDFJS = `
       const LARGURA_TIRA_ORIGEM_PX = 16;
       const PADDING_TEXTO_PX = 10;
 
-      // Crop cego de margem fixa nas capas renderizadas: a maioria dos
-      // PDFs de capa (principalmente exportados de forma "solta" numa
-      // página maior) tem uma borda/fundo em volta da arte real. Um
-      // corte de 4% de cada lado aproxima a arte da borda do livro sem
-      // precisar de detecção de bordas de verdade.
-      const PROPORCAO_CROP_CAPA = 0.05;
+      // ---- Crop adaptativo da borda da capa ----
+      //
+      // Ideia: em vez de sempre cortar uma % fixa cega, tenta detectar
+      // de verdade se existe uma faixa de cor sólida (fundo/borda) nas
+      // extremidades da página renderizada, e corta só o necessário
+      // pra sair dela. Se não der pra concluir com confiança (borda
+      // não é uniforme, ou a faixa uniforme é grande demais e pode ser
+      // uma capa de cor única em vez de uma borda), cai no crop fixo
+      // de 5% como padrão de segurança.
+      const PROPORCAO_CROP_PADRAO = 0.05; // fallback quando a detecção falha
+      const PROPORCAO_MAX_CROP_DINAMICO = 0.18; // limite pra não "comer" capa de cor única
+      const LIMIAR_UNIFORMIDADE = 10; // dispersão máxima de cor dentro de uma linha/coluna pra considerá-la sólida
+      const LIMIAR_DIFERENCA_COR = 14; // diferença mínima de cor pra considerar que "saiu" da borda
+      const PASSO_VARREDURA_PX = 2; // incremento ao caminhar pra dentro (velocidade x precisão)
 
-      function cortarMargemCanvas(canvasOrigem, proporcao) {
-        const corteX = Math.round(canvasOrigem.width * proporcao);
-        const corteY = Math.round(canvasOrigem.height * proporcao);
-        const larguraCortada = canvasOrigem.width - corteX * 2;
-        const alturaCortada = canvasOrigem.height - corteY * 2;
+      function obterPixel(dados, largura, x, y) {
+        const i = (y * largura + x) * 4;
+        return [dados[i], dados[i + 1], dados[i + 2]];
+      }
 
+      // Estatísticas de uma linha (horizontal) ou coluna (vertical):
+      // cor média e dispersão média (quão uniforme ela é).
+      function estatisticasLinha(dados, largura, altura, orientacao, indice) {
+        let somaR = 0, somaG = 0, somaB = 0;
+        const total = orientacao === 'horizontal' ? largura : altura;
+
+        for (let p = 0; p < total; p++) {
+          const [r, g, b] =
+            orientacao === 'horizontal'
+              ? obterPixel(dados, largura, p, indice)
+              : obterPixel(dados, largura, indice, p);
+          somaR += r; somaG += g; somaB += b;
+        }
+        const mediaR = somaR / total;
+        const mediaG = somaG / total;
+        const mediaB = somaB / total;
+
+        let somaDesvio = 0;
+        for (let p = 0; p < total; p++) {
+          const [r, g, b] =
+            orientacao === 'horizontal'
+              ? obterPixel(dados, largura, p, indice)
+              : obterPixel(dados, largura, indice, p);
+          somaDesvio += Math.abs(r - mediaR) + Math.abs(g - mediaG) + Math.abs(b - mediaB);
+        }
+        const dispersaoMedia = somaDesvio / total / 3;
+
+        return { r: mediaR, g: mediaG, b: mediaB, dispersaoMedia };
+      }
+
+      function diferencaCor(a, b) {
+        return (Math.abs(a.r - b.r) + Math.abs(a.g - b.g) + Math.abs(a.b - b.b)) / 3;
+      }
+
+      // Retorna a distância em pixels a cortar num lado específico, ou
+      // null se a detecção for ambígua (deve usar o fallback fixo).
+      function detectarCorteLado(dados, largura, altura, lado) {
+        const orientacao = lado === 'esquerda' || lado === 'direita' ? 'vertical' : 'horizontal';
+        const dimensao = orientacao === 'horizontal' ? altura : largura;
+        const maxPasso = Math.round(dimensao * PROPORCAO_MAX_CROP_DINAMICO);
+
+        function indiceParaPasso(passo) {
+          switch (lado) {
+            case 'topo': return passo;
+            case 'base': return altura - 1 - passo;
+            case 'esquerda': return passo;
+            case 'direita': return largura - 1 - passo;
+            default: return passo;
+          }
+        }
+
+        const estatisticaBorda = estatisticasLinha(dados, largura, altura, orientacao, indiceParaPasso(0));
+
+        // Linha da borda não é uniforme: provavelmente já é conteúdo
+        // real (arte), não uma margem de fundo. Não corta nada.
+        if (estatisticaBorda.dispersaoMedia > LIMIAR_UNIFORMIDADE) {
+          return 0;
+        }
+
+        let ultimoPassoUniforme = 0;
+        for (let passo = PASSO_VARREDURA_PX; passo <= maxPasso; passo += PASSO_VARREDURA_PX) {
+          const estatisticaAtual = estatisticasLinha(dados, largura, altura, orientacao, indiceParaPasso(passo));
+          const mudouDeCor = diferencaCor(estatisticaAtual, estatisticaBorda) > LIMIAR_DIFERENCA_COR;
+
+          if (mudouDeCor) {
+            return passo;
+          }
+          ultimoPassoUniforme = passo;
+        }
+
+        // Andou até o limite máximo e a cor continuou uniforme o tempo
+        // todo: ambíguo (pode ser capa de cor única inteira). Deixa o
+        // fallback fixo decidir.
+        return null;
+      }
+
+      function cortarBordaAdaptativa(canvasOrigem) {
+        const contexto = canvasOrigem.getContext('2d');
+        const imageData = contexto.getImageData(0, 0, canvasOrigem.width, canvasOrigem.height);
+        const dados = imageData.data;
+        const largura = canvasOrigem.width;
+        const altura = canvasOrigem.height;
+
+        const cropPadraoX = Math.round(largura * PROPORCAO_CROP_PADRAO);
+        const cropPadraoY = Math.round(altura * PROPORCAO_CROP_PADRAO);
+
+        const resultados = {
+          topo: detectarCorteLado(dados, largura, altura, 'topo'),
+          base: detectarCorteLado(dados, largura, altura, 'base'),
+          esquerda: detectarCorteLado(dados, largura, altura, 'esquerda'),
+          direita: detectarCorteLado(dados, largura, altura, 'direita'),
+        };
+
+        const cropTopo = resultados.topo === null ? cropPadraoY : resultados.topo;
+        const cropBase = resultados.base === null ? cropPadraoY : resultados.base;
+        const cropEsquerda = resultados.esquerda === null ? cropPadraoX : resultados.esquerda;
+        const cropDireita = resultados.direita === null ? cropPadraoX : resultados.direita;
+
+        const larguraCortada = largura - cropEsquerda - cropDireita;
+        const alturaCortada = altura - cropTopo - cropBase;
+
+        // Rede de segurança: se por algum motivo o corte calculado for
+        // inválido (raro, PDFs muito pequenos/atípicos), volta pro
+        // crop fixo simétrico de 5% em vez de quebrar.
         if (larguraCortada <= 0 || alturaCortada <= 0) {
-          return canvasOrigem;
+          const larguraFallback = largura - cropPadraoX * 2;
+          const alturaFallback = altura - cropPadraoY * 2;
+          const canvasFallback = document.createElement('canvas');
+          canvasFallback.width = larguraFallback;
+          canvasFallback.height = alturaFallback;
+          canvasFallback.getContext('2d').drawImage(
+            canvasOrigem,
+            cropPadraoX, cropPadraoY, larguraFallback, alturaFallback,
+            0, 0, larguraFallback, alturaFallback
+          );
+          return canvasFallback;
         }
 
         const canvasCortado = document.createElement('canvas');
         canvasCortado.width = larguraCortada;
         canvasCortado.height = alturaCortada;
-        const ctx = canvasCortado.getContext('2d');
-        ctx.drawImage(
+        canvasCortado.getContext('2d').drawImage(
           canvasOrigem,
-          corteX, corteY, larguraCortada, alturaCortada,
+          cropEsquerda, cropTopo, larguraCortada, alturaCortada,
           0, 0, larguraCortada, alturaCortada
         );
         return canvasCortado;
       }
+      // ---- fim do crop adaptativo ----
 
       function calcularCorMedia(imageData) {
         let r = 0, g = 0, b = 0, total = 0;
@@ -162,9 +283,9 @@ const HTML_PDFJS = `
 
           await pagina.render({ canvasContext: contexto, viewport }).promise;
 
-          // Corta a margem fixa da página renderizada antes de gerar
-          // capa e lombada, pra arte ficar mais colada na borda.
-          const canvasCortado = cortarMargemCanvas(canvas, PROPORCAO_CROP_CAPA);
+          // Detecta e corta a borda de forma adaptativa (cai no fixo
+          // de 5% por lado quando a detecção não é confiável).
+          const canvasCortado = cortarBordaAdaptativa(canvas);
           const contextoCortado = canvasCortado.getContext('2d');
 
           const imagemCapaBase64 = canvasCortado.toDataURL('image/jpeg', 0.7);
