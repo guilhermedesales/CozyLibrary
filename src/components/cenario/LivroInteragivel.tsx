@@ -6,6 +6,12 @@ import { SharedValue } from 'react-native-reanimated';
 import { Livro as LivroType } from '@/types/livro';
 import { useBibliotecaStore } from '@/stores/useBibliotecaStore';
 import { DISTANCIA_DESTAQUE_LIVRO } from '@/constants/dimensoesSala';
+import { criarTexturaRelevoUnica, NORMAL_SCALE_CAPA_DURA } from '@/utils/texturaRelevo';
+import {
+  criarTexturasPapelUnicas,
+  calcularNumeroBlocos,
+  NORMAL_SCALE_PAPEL,
+} from '@/utils/texturaPapel';
 
 interface LivroInteragivelProps {
   livro: LivroType;
@@ -25,14 +31,13 @@ interface LivroInteragivelProps {
 // rotação extra, permitindo girar o livro livremente como um objeto 3D.
 
 const PROFUNDIDADE_LIVRO = 0.3;
-const ESPESSURA_CAPA = 0.01;
-const ESPESSURA_LOMBADA = 0.025;
+const ESPESSURA_CAPA = 0.005;
+const ESPESSURA_LOMBADA = 0.010;
 const RECUO_PAPEL_BORDA = 0.012;
 
-// Lombada com textura real (fatia da capa esticada + título), carregada
-// sob demanda. A textura só é aplicada na face externa da caixa
-// (material-4 = face +Z, a única visível na estante); as outras 5 faces
-// continuam com a cor sólida, já que nunca aparecem.
+const normalScaleCapaVetor = new THREE.Vector2(NORMAL_SCALE_CAPA_DURA, NORMAL_SCALE_CAPA_DURA);
+const normalScalePapelVetor = new THREE.Vector2(NORMAL_SCALE_PAPEL, NORMAL_SCALE_PAPEL);
+
 function LombadaTexturizada({
   livro,
   zCentroLombada,
@@ -41,6 +46,10 @@ function LombadaTexturizada({
   zCentroLombada: number;
 }) {
   const textura = useTexture(livro.caminhoImagemLombada!);
+  const texturaRelevo = useMemo(
+    () => criarTexturaRelevoUnica(`${livro.id}-lombada`),
+    [livro.id]
+  );
 
   return (
     <mesh castShadow position={[0, 0, zCentroLombada]} userData={{ livroId: livro.id }}>
@@ -49,15 +58,18 @@ function LombadaTexturizada({
       <meshStandardMaterial attach="material-1" color={livro.corLombada} flatShading />
       <meshStandardMaterial attach="material-2" color={livro.corLombada} flatShading />
       <meshStandardMaterial attach="material-3" color={livro.corLombada} flatShading />
-      <meshStandardMaterial attach="material-4" map={textura} toneMapped={false} />
+      <meshStandardMaterial
+        attach="material-4"
+        map={textura}
+        normalMap={texturaRelevo}
+        normalScale={normalScaleCapaVetor}
+        toneMapped={false}
+      />
       <meshStandardMaterial attach="material-5" color={livro.corLombada} flatShading />
     </mesh>
   );
 }
 
-// Fallback: cor sólida (comportamento antigo). Usado enquanto a textura
-// carrega, e também como caso definitivo para livros importados antes
-// dessa feature (sem caminhoImagemLombada).
 function LombadaSolida({
   livro,
   zCentroLombada,
@@ -65,10 +77,25 @@ function LombadaSolida({
   livro: LivroType;
   zCentroLombada: number;
 }) {
+  const texturaRelevo = useMemo(
+    () => criarTexturaRelevoUnica(`${livro.id}-lombada`),
+    [livro.id]
+  );
+
   return (
     <mesh castShadow position={[0, 0, zCentroLombada]} userData={{ livroId: livro.id }}>
       <boxGeometry args={[livro.espessura, livro.altura, ESPESSURA_LOMBADA]} />
-      <meshStandardMaterial color={livro.corLombada} flatShading />
+      <meshStandardMaterial attach="material-0" color={livro.corLombada} flatShading />
+      <meshStandardMaterial attach="material-1" color={livro.corLombada} flatShading />
+      <meshStandardMaterial attach="material-2" color={livro.corLombada} flatShading />
+      <meshStandardMaterial attach="material-3" color={livro.corLombada} flatShading />
+      <meshStandardMaterial
+        attach="material-4"
+        color={livro.corLombada}
+        normalMap={texturaRelevo}
+        normalScale={normalScaleCapaVetor}
+      />
+      <meshStandardMaterial attach="material-5" color={livro.corLombada} flatShading />
     </mesh>
   );
 }
@@ -81,6 +108,97 @@ function Lombada({ livro, zCentroLombada }: { livro: LivroType; zCentroLombada: 
     <Suspense fallback={<LombadaSolida livro={livro} zCentroLombada={zCentroLombada} />}>
       <LombadaTexturizada livro={livro} zCentroLombada={zCentroLombada} />
     </Suspense>
+  );
+}
+
+// Capa frontal/traseira com amassados sutis únicos por livro (seed
+// diferente por face, então frente e verso não ficam idênticos).
+function FaceCapa({
+  livro,
+  x,
+  zCentro,
+  profundidade,
+  nomeface,
+}: {
+  livro: LivroType;
+  x: number;
+  zCentro: number;
+  profundidade: number;
+  nomeface: string;
+}) {
+  const texturaRelevo = useMemo(
+    () => criarTexturaRelevoUnica(`${livro.id}-${nomeface}`),
+    [livro.id, nomeface]
+  );
+
+  return (
+    <mesh castShadow position={[x, 0, zCentro]} userData={{ livroId: livro.id }}>
+      <boxGeometry args={[ESPESSURA_CAPA, livro.altura, profundidade]} />
+      <meshStandardMaterial
+        color={livro.corLombada}
+        normalMap={texturaRelevo}
+        normalScale={normalScaleCapaVetor}
+        flatShading={false}
+      />
+    </mesh>
+  );
+}
+
+// Bloco de papel com textura de "blocos de páginas" (poucos grupos, com
+// juntas irregulares) nas 3 faces onde ele fica exposto: topo (+Y),
+// base (-Y) e borda das páginas (-Z). As faces escondidas pelas
+// capas/lombada continuam com cor sólida simples.
+function BlocoPapel({
+  livro,
+  espessuraPapel,
+  profundidadePapel,
+  zCentroPapel,
+}: {
+  livro: LivroType;
+  espessuraPapel: number;
+  profundidadePapel: number;
+  zCentroPapel: number;
+}) {
+  const numeroBlocos = calcularNumeroBlocos(espessuraPapel);
+
+  const texturasTopo = useMemo(
+    () => criarTexturasPapelUnicas(`${livro.id}-papel-topo`, numeroBlocos),
+    [livro.id, numeroBlocos]
+  );
+  const texturasBase = useMemo(
+    () => criarTexturasPapelUnicas(`${livro.id}-papel-base`, numeroBlocos),
+    [livro.id, numeroBlocos]
+  );
+  const texturasBorda = useMemo(
+    () => criarTexturasPapelUnicas(`${livro.id}-papel-borda`, numeroBlocos),
+    [livro.id, numeroBlocos]
+  );
+
+  return (
+    <mesh position={[0, 0, zCentroPapel]} userData={{ livroId: livro.id }}>
+      <boxGeometry args={[espessuraPapel, livro.altura - 0.006, profundidadePapel]} />
+      <meshStandardMaterial attach="material-0" color="#EDE3CC" flatShading />
+      <meshStandardMaterial attach="material-1" color="#EDE3CC" flatShading />
+      <meshStandardMaterial
+        attach="material-2"
+        map={texturasTopo.cor}
+        normalMap={texturasTopo.relevo}
+        normalScale={normalScalePapelVetor}
+      />
+      <meshStandardMaterial
+        attach="material-3"
+        map={texturasBase.cor}
+        normalMap={texturasBase.relevo}
+        normalScale={normalScalePapelVetor}
+      />
+      <meshStandardMaterial attach="material-4" color="#EDE3CC" flatShading />
+      <meshStandardMaterial
+        attach="material-5"
+        map={texturasBorda.cor}
+        normalMap={texturasBorda.relevo}
+        normalScale={normalScalePapelVetor}
+      />
+    </mesh>
   );
 }
 
@@ -110,36 +228,27 @@ function CorpoLivro({ livro }: { livro: LivroType }) {
     <group userData={{ livroId: livro.id }}>
       <Lombada livro={livro} zCentroLombada={medidas.zCentroLombada} />
 
-      {/* Capa frontal (face X+, onde a imagem da capa é colada por cima) */}
-      <mesh
-        castShadow
-        position={[medidas.xCapaFrontal, 0, medidas.zCentroCapas]}
-        userData={{ livroId: livro.id }}
-      >
-        <boxGeometry args={[ESPESSURA_CAPA, livro.altura, medidas.profundidadeCapas]} />
-        <meshStandardMaterial color={livro.corLombada} flatShading />
-      </mesh>
+      <FaceCapa
+        livro={livro}
+        x={medidas.xCapaFrontal}
+        zCentro={medidas.zCentroCapas}
+        profundidade={medidas.profundidadeCapas}
+        nomeface="frontal"
+      />
+      <FaceCapa
+        livro={livro}
+        x={-medidas.xCapaFrontal}
+        zCentro={medidas.zCentroCapas}
+        profundidade={medidas.profundidadeCapas}
+        nomeface="traseira"
+      />
 
-      {/* Capa traseira (face X-) */}
-      <mesh
-        castShadow
-        position={[-medidas.xCapaFrontal, 0, medidas.zCentroCapas]}
-        userData={{ livroId: livro.id }}
-      >
-        <boxGeometry args={[ESPESSURA_CAPA, livro.altura, medidas.profundidadeCapas]} />
-        <meshStandardMaterial color={livro.corLombada} flatShading />
-      </mesh>
-
-      {/* Bloco de papel: mais estreito que a distância entre as capas e
-          recuado na borda das páginas (Z-), por isso fica "exposto" e
-          visível quando o livro é visto de cima, de baixo ou pela
-          borda das páginas — exatamente como um livro real. */}
-      <mesh position={[0, 0, medidas.zCentroPapel]} userData={{ livroId: livro.id }}>
-        <boxGeometry
-          args={[medidas.espessuraPapel, livro.altura - 0.006, medidas.profundidadePapel]}
-        />
-        <meshStandardMaterial color="#EDE3CC" flatShading />
-      </mesh>
+      <BlocoPapel
+        livro={livro}
+        espessuraPapel={medidas.espessuraPapel}
+        profundidadePapel={medidas.profundidadePapel}
+        zCentroPapel={medidas.zCentroPapel}
+      />
     </group>
   );
 }
