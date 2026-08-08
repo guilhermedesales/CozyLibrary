@@ -33,4 +33,16 @@ export interface Livro {
   caminhoImagemLombada?: string; // caminho local da imagem da lombada gerada
   estanteId: string;
   configuracaoLombada?: ConfiguracaoLombada;
+
+  // Metadados de organização/busca (preparação para a feature de busca futura)
+  genero?: string;
+  favorito?: boolean;
+
+  // Base do futuro sistema "IMDB para livros" — por ora só uma nota
+  // geral 0-10. Nota por capítulo/gráficos fica pra depois.
+  nota?: number;
+
+  // Progresso de leitura. paginaAtual é a última página que o
+  // IntersectionObserver da tela de leitura detectou como mais visível.
+  paginaAtual?: number;
 }

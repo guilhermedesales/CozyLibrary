@@ -16,8 +16,9 @@ para "puxá-lo" da estante, ver a capa, e então ler.
 
 Visão de longo prazo (ainda não implementada): sincronização em nuvem,
 compartilhar/visitar bibliotecas de outros usuários, clubes do livro, chat
-por categoria — vai exigir backend no futuro, mas o MVP atual é 100% local,
-sem backend.
+por categoria, e um sistema tipo "IMDB para livros" (notas por capítulo,
+gráficos de avaliação) — vai exigir backend no futuro, mas o MVP atual é
+100% local, sem backend.
 
 ## Stack técnica
 
@@ -51,6 +52,7 @@ src/
 app/ → rotas (Expo Router)
 components/ → componentes React, organizados por domínio
 cenario/ → tudo relacionado à cena 3D (sala, estante, livro, câmera)
+livro/ → componentes de UI relacionados ao livro (painel, editor de lombada)
 pdf/ → processamento de PDF via WebView
 hooks/ → hooks customizados
 stores/ → stores Zustand
@@ -97,48 +99,86 @@ utils/ → funções utilitárias puras
    `runOnJS` a cada frame de movimento (só usar em `onEnd` ou eventos
    pontuais como tap).
 
+8. **Campos novos em objetos salvos no Zustand**: como não há
+   persistência em disco ainda (tudo é estado em memória, perdido ao
+   reiniciar o app), não existe migração real de dados — mas ao adicionar
+   campos novos a tipos existentes (`Livro`, `CamadaTexto` etc.), sempre
+   tratar como opcionais ou normalizar com fallback (`??`) no ponto de
+   leitura, para não quebrar o TypeScript nem o app caso a estrutura
+   volte a ser persistida no futuro (ex: `normalizarCamada` no
+   `EditorLombada.tsx`).
+
 ## Progresso atual (MVP)
 
 **Concluído:**
 - Setup do projeto (Expo Router, Reanimated, Gesture Handler, Three.js).
 - Sala 3D básica (chão, teto, 4 paredes) com câmera fixa em um ponto,
-  rotação livre limitada (yaw/pitch travados para não ver de cabeça
-  para baixo nem a parte de trás da sala) — controlada por gesto de
+  rotação livre limitada (yaw/pitch travados) — controlada por gesto de
   arrastar.
 - Estante 3D simples com prateleira interna.
 - Janela com efeito de cruz (mullions) e luz direcional forte simulando
   sol entrando.
 - Importação de PDF: seleciona arquivo → copia para armazenamento local
   → processa via WebView+PDF.js (conta páginas, gera imagem da primeira
-  página como capa, calcula cor média para a lombada) → salva capa como
-  arquivo separado → adiciona ao store.
+  página como capa, calcula cor média para a lombada, com crop
+  adaptativo de borda) → salva capa como arquivo separado → adiciona ao
+  store.
 - Livros aparecem na estante com espessura proporcional ao número de
-  páginas e cor da lombada extraída da capa.
+  páginas e cor da lombada extraída da capa. Texturas de relevo/desgaste
+  e blocos de página geradas por código (não são imagens estáticas).
 - Detecção de toque nos livros (raycasting) funcionando — ao tocar,
-  o livro "salta" para frente com destaque visual.
+  o livro "salta" para frente com destaque visual, com rotação manual
+  livre (gesto de pan gira o livro selecionado em Y/X) para ver a capa.
+- Tela de leitura de PDF (via WebView + PDF.js, renderizando o documento
+  completo, navegável por scroll).
+- **Editor de lombada** (`EditorLombada.tsx` + `GeradorLombada.tsx`):
+  - Múltiplas camadas de texto (até 4), cada uma com texto, tamanho,
+    fonte (6 opções web-safe) e espaçamento entre letras independentes.
+  - Posicionamento livre 2D (X e Y, não só um eixo): arrasta direto na
+    prévia pra posicionar o texto onde quiser na lombada.
+  - Rotação livre por camada (-180 a 180°), com atalhos para "Vertical"
+    (-90°) e "Em pé" (0°).
+  - Duplicar camada de texto (cria cópia deslocada, pronta pra editar).
+  - Cor da lombada: cor extraída da capa ou cor sólida (paleta fixa).
+  - Prévia ao vivo debounced (350ms) enquanto edita.
+  - **Removido:** lombada cilíndrica (opção `cilindrica` no tipo
+    `ConfiguracaoLombada`) — tirada completamente, não ficava boa o
+    suficiente visualmente. Hoje só existe lombada reta.
+  - Layout em coluna única scrollável com rodapé fixo (Cancelar/Salvar),
+    corrigindo bug antigo de espaço vazio na metade inferior da tela.
 
 **Em andamento / próximos passos:**
+- **Painel de ações do livro (`PainelAcaoLivro.tsx`) — EM ANDAMENTO
+  AGORA:** expandir de um painel simples (nome, nº de páginas, botões
+  Ler/Guardar/Editar lombada) para um painel mais completo:
+  - Nome do livro editável diretamente no painel.
+  - Autor (editável).
+  - Gênero/categoria (pensando já no sistema de busca/filtro futuro).
+  - Nota do usuário estilo IMDB (base para um sistema maior de
+    avaliação por capítulo com gráficos, planejado pra depois).
+  - Favoritar (útil pra busca/filtro).
+  - Barra/linha de progresso de leitura: porcentagem + página atual.
+  - Manter os botões existentes (Ler, Guardar, Editar lombada), só que
+    redesenhados dentro do novo layout.
 - Melhorar distribuição visual dos livros na prateleira (ainda meio
-  "improvisado", vai refinar com o tempo).
-- Construir a interação completa de "virar o livro": ao tocar, o livro
-  deve deslizar para fora, girar mostrando a capa (textura real da
-  imagem extraída, ainda não implementada — hoje só temos destaque de
-  cor), e abrir um painel/tela com botões "Ler" e "Guardar".
-- Tela de leitura de PDF (via WebView + PDF.js, renderizando o
-  documento completo, navegável).
-- Refinar câmera (posição found: mais à esquerda, vista diagonal de
-  cima — já ajustado, mas pode evoluir).
-- Iluminação e visual da sala ainda são propositalmente simples
-  (formas geométricas, cores sólidas) — planejado usar modelos `.glb`
-  do Blender no futuro para mobília/decoração (mas NÃO para os livros,
-  que precisam continuar sendo gerados por código, já que os dados são
-  dinâmicos).
+  "improvisado").
+- Refinar câmera (pode evoluir mais).
+- Iluminação e visual da sala ainda propositalmente simples — planejado
+  usar modelos `.glb` do Blender no futuro para mobília/decoração (mas
+  NÃO para os livros, que continuam sendo gerados por código).
 
 **Adiado para depois do MVP:**
+- Sistema de busca (usará gênero/favorito/nome que estão sendo
+  adicionados agora no painel).
+- Sistema tipo "IMDB para livros": nota por capítulo, gráficos de
+  avaliação ao longo da leitura.
 - Múltiplas estantes, adicionar/mover/remover estante.
 - Suporte a EPUB, MOBI, CBZ, CBR (hoje só PDF).
 - Backend, contas de usuário, sincronização em nuvem.
+- Persistência local real (hoje o Zustand é só em memória, perde tudo
+  ao reiniciar o app — provavelmente vai precisar de
+  `AsyncStorage`/`expo-sqlite` em algum momento).
 - Features sociais (clubes do livro, chat, visitar bibliotecas de outros
   usuários).
 - Metadados automáticos via API pública (título/autor reais, hoje é só
-  o nome do arquivo).
+  o nome do arquivo, editável manualmente).
