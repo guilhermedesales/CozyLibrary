@@ -1,14 +1,14 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { View, StyleSheet, Pressable, Text, ActivityIndicator } from 'react-native';
 import { useLocalSearchParams, router } from 'expo-router';
+import { useNavigation } from '@react-navigation/native';
 import { Feather } from '@expo/vector-icons';
 import { WebView, WebViewMessageEvent } from 'react-native-webview';
 import { File } from 'expo-file-system';
 import { useBibliotecaStore } from '@/stores/useBibliotecaStore';
 
-// Espera esse intervalo sem receber nova página visível antes de gravar
-// no store — evita escrever no Zustand a cada pixel de scroll.
-const DEBOUNCE_PROGRESSO_MS = 600;
+const TIMEOUT_FALLBACK_FECHAMENTO_MS = 600;
+const DPR_MAXIMO_RENDERIZACAO = 2.5;
 
 function gerarHtmlLeitor(base64Pdf: string, paginaInicial: number): string {
   return `
@@ -16,10 +16,20 @@ function gerarHtmlLeitor(base64Pdf: string, paginaInicial: number): string {
 <html>
 <head>
   <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <style>
-    body { margin: 0; background: #2a1d12; }
-    canvas { display: block; margin: 12px auto; box-shadow: 0 4px 12px rgba(0,0,0,0.5); }
+    html, body { margin: 0; background: #2a1d12; }
+    .pagina-placeholder {
+      display: block;
+      margin: 0 auto 6px auto;
+      background: #241a10;
+    }
+    .pagina-placeholder canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
   </style>
 </head>
 <body>
@@ -30,35 +40,32 @@ function gerarHtmlLeitor(base64Pdf: string, paginaInicial: number): string {
       'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 
     const PAGINA_INICIAL = ${paginaInicial};
+    const MARGEM_LATERAL_PX = 4;
+    const DPR_MAXIMO = ${DPR_MAXIMO_RENDERIZACAO};
+    // Quantas telas de distância (acima/abaixo) já disparam a
+    // renderização antecipada de uma página, pra ela já estar pronta
+    // quando o usuário chegar perto rolando.
+    const MARGEM_PRE_RENDERIZACAO = '150% 0px 150% 0px';
 
-    // Detecção de página atual por posição de scroll em vez de
-    // IntersectionObserver: em vários WebViews (principalmente Android
-    // mais antigo) o observer não dispara de forma confiável para
-    // elementos criados/anexados dinamicamente depois do carregamento
-    // inicial da página. Calcular manualmente qual canvas está no
-    // centro da viewport é mais previsível e funciona em qualquer
-    // engine.
     let paginasInfo = []; // [{ numero, topo, altura }]
-    let paginaAtualReportada = null;
-    let quadroAgendado = false;
+    let paginaAtualEnviada = null;
+    let timeoutDebounceScroll = null;
+    let prontoParaRastrear = false;
 
-    function capturarPosicoesDasPaginas() {
-      const canvases = document.querySelectorAll('canvas[data-numero-pagina]');
-      paginasInfo = Array.from(canvases).map((canvas) => ({
-        numero: parseInt(canvas.dataset.numeroPagina, 10),
-        topo: canvas.offsetTop,
-        altura: canvas.offsetHeight,
+    function capturarPosicoesDosPlaceholders() {
+      const elementos = document.querySelectorAll('.pagina-placeholder');
+      paginasInfo = Array.from(elementos).map((el) => ({
+        numero: parseInt(el.dataset.numeroPagina, 10),
+        topo: el.offsetTop,
+        altura: el.offsetHeight,
       }));
     }
 
     function calcularPaginaVisivel() {
-      if (paginasInfo.length === 0) return;
-
+      if (paginasInfo.length === 0) return null;
       const centroViewport = window.scrollY + window.innerHeight / 2;
-
       let paginaMaisProxima = paginasInfo[0].numero;
       let menorDistancia = Infinity;
-
       for (const info of paginasInfo) {
         const centroPagina = info.topo + info.altura / 2;
         const distancia = Math.abs(centroPagina - centroViewport);
@@ -67,27 +74,62 @@ function gerarHtmlLeitor(base64Pdf: string, paginaInicial: number): string {
           paginaMaisProxima = info.numero;
         }
       }
+      return paginaMaisProxima;
+    }
 
-      if (paginaMaisProxima !== paginaAtualReportada) {
-        paginaAtualReportada = paginaMaisProxima;
+    function enviarProgresso(forcar) {
+      if (!prontoParaRastrear && !forcar) return;
+      capturarPosicoesDosPlaceholders();
+      const pagina = calcularPaginaVisivel();
+      if (pagina === null) return;
+      if (!forcar && pagina === paginaAtualEnviada) return;
+      paginaAtualEnviada = pagina;
+      window.ReactNativeWebView.postMessage(
+        JSON.stringify({ tipo: 'progresso', paginaAtual: pagina })
+      );
+    }
+
+    function agendarEnvioComDebounce() {
+      if (!prontoParaRastrear) return;
+      if (timeoutDebounceScroll) clearTimeout(timeoutDebounceScroll);
+      timeoutDebounceScroll = setTimeout(() => enviarProgresso(false), 400);
+    }
+
+    window.addEventListener('scroll', agendarEnvioComDebounce, { passive: true });
+
+    function iniciarHeartbeat() {
+      setInterval(() => enviarProgresso(false), 1200);
+    }
+
+    // Se a sincronização for pedida ANTES da restauração terminar
+    // (situação rara, mas possível se o usuário fechar muito rápido),
+    // usa PAGINA_INICIAL como fallback em vez de calcular a partir do
+    // scroll (que ainda estaria em 0 = "página 1", sobrescrevendo o
+    // progresso salvo incorretamente).
+    window.forcarSincronizacaoImediata = function () {
+      if (timeoutDebounceScroll) clearTimeout(timeoutDebounceScroll);
+      if (!prontoParaRastrear) {
         window.ReactNativeWebView.postMessage(
-          JSON.stringify({ tipo: 'progresso', paginaAtual: paginaMaisProxima })
+          JSON.stringify({ tipo: 'progresso', paginaAtual: PAGINA_INICIAL })
         );
+        return;
       }
+      enviarProgresso(true);
+    };
+
+    async function renderizarPaginaNoCanvas(documento, numeroPagina, canvas, escalaRenderizacao, dpr) {
+      if (canvas.dataset.renderizado === '1' || canvas.dataset.renderizando === '1') return;
+      canvas.dataset.renderizando = '1';
+      const pagina = await documento.getPage(numeroPagina);
+      const viewport = pagina.getViewport({ scale: escalaRenderizacao });
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      await pagina.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+      canvas.dataset.renderizado = '1';
+      canvas.dataset.renderizando = '0';
     }
 
-    function agendarCalculo() {
-      if (quadroAgendado) return;
-      quadroAgendado = true;
-      requestAnimationFrame(() => {
-        quadroAgendado = false;
-        calcularPaginaVisivel();
-      });
-    }
-
-    window.addEventListener('scroll', agendarCalculo, { passive: true });
-
-    async function renderizar() {
+    async function montar() {
       const dadosBinarios = atob('${base64Pdf}');
       const bytes = new Uint8Array(dadosBinarios.length);
       for (let i = 0; i < dadosBinarios.length; i++) {
@@ -96,34 +138,77 @@ function gerarHtmlLeitor(base64Pdf: string, paginaInicial: number): string {
       const documento = await pdfjsLib.getDocument({ data: bytes }).promise;
       const container = document.getElementById('paginas');
 
+      const dpr = Math.min(window.devicePixelRatio || 1, DPR_MAXIMO);
+      const larguraDisponivelCss = window.innerWidth - MARGEM_LATERAL_PX * 2;
+
+      // FASE 1 (rápida): pega só as dimensões de cada página — não
+      // desenha nada ainda — e cria um placeholder do tamanho exato.
+      // Isso é o que permite abrir o PDF e restaurar a posição quase
+      // instantaneamente, mesmo em documentos com centenas de páginas.
+      const primeiraPagina = await documento.getPage(1);
+      const viewportBase = primeiraPagina.getViewport({ scale: 1 });
+      const escalaCss = larguraDisponivelCss / viewportBase.width;
+      const escalaRenderizacao = escalaCss * dpr;
+
+      const paginasCache = { 1: primeiraPagina };
+      const canvasesPorPagina = {};
+
       for (let i = 1; i <= documento.numPages; i++) {
-        const pagina = await documento.getPage(i);
-        const viewport = pagina.getViewport({ scale: 1.2 });
+        const pagina = paginasCache[i] || (paginasCache[i] = await documento.getPage(i));
+        const viewportCss = pagina.getViewport({ scale: escalaCss });
+
+        const placeholder = document.createElement('div');
+        placeholder.className = 'pagina-placeholder';
+        placeholder.dataset.numeroPagina = String(i);
+        placeholder.style.width = viewportCss.width + 'px';
+        placeholder.style.height = viewportCss.height + 'px';
+
         const canvas = document.createElement('canvas');
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
-        canvas.dataset.numeroPagina = String(i);
-        container.appendChild(canvas);
-        await pagina.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+        placeholder.appendChild(canvas);
+        canvasesPorPagina[i] = canvas;
+
+        container.appendChild(placeholder);
       }
 
-      capturarPosicoesDasPaginas();
+      capturarPosicoesDosPlaceholders();
 
-      // Retoma a leitura de onde parou, se houver progresso salvo.
+      // FASE 2: restaura a posição de leitura IMEDIATAMENTE (os
+      // placeholders já têm o tamanho final, não precisa esperar
+      // nenhuma renderização de canvas pra isso funcionar).
       if (PAGINA_INICIAL > 1) {
-        const canvasAlvo = document.querySelector(
-          'canvas[data-numero-pagina="' + PAGINA_INICIAL + '"]'
+        const placeholderAlvo = document.querySelector(
+          '.pagina-placeholder[data-numero-pagina="' + PAGINA_INICIAL + '"]'
         );
-        if (canvasAlvo) {
-          canvasAlvo.scrollIntoView({ behavior: 'auto', block: 'start' });
+        if (placeholderAlvo) {
+          placeholderAlvo.scrollIntoView({ behavior: 'auto', block: 'start' });
+          paginaAtualEnviada = PAGINA_INICIAL;
         }
       }
 
-      // Cálculo inicial (cobre o caso de o livro caber inteiro sem
-      // precisar rolar, ou de já abrir direto numa página específica).
-      setTimeout(calcularPaginaVisivel, 50);
+      prontoParaRastrear = true;
+      iniciarHeartbeat();
+
+      // FASE 3: renderização progressiva. Um IntersectionObserver
+      // desenha (de verdade, em canvas) só as páginas que estão perto
+      // de aparecer na tela, conforme o usuário rola — em vez de
+      // travar o app inteiro renderizando o PDF completo de uma vez.
+      const observador = new IntersectionObserver(
+        (entradas) => {
+          for (const entrada of entradas) {
+            if (!entrada.isIntersecting) continue;
+            const numeroPagina = parseInt(entrada.target.dataset.numeroPagina, 10);
+            const canvas = canvasesPorPagina[numeroPagina];
+            if (canvas) {
+              renderizarPaginaNoCanvas(documento, numeroPagina, canvas, escalaRenderizacao, dpr);
+            }
+          }
+        },
+        { rootMargin: MARGEM_PRE_RENDERIZACAO }
+      );
+
+      document.querySelectorAll('.pagina-placeholder').forEach((el) => observador.observe(el));
     }
-    renderizar();
+    montar();
   </script>
 </body>
 </html>
@@ -136,15 +221,16 @@ export default function TelaLeitura() {
     state.livros.find((l) => l.id === id)
   );
   const atualizarProgressoLeitura = useBibliotecaStore((s) => s.atualizarProgressoLeitura);
+  const navigation = useNavigation();
 
   const [html, setHtml] = useState<string | null>(null);
-  const timeoutDebounce = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const paginaPendenteRef = useRef<number | null>(null);
-  const idLivroRef = useRef(livro?.id);
+  const webviewRef = useRef<WebView>(null);
 
-  // Guarda a página inicial numa ref pra não recalcular/re-renderizar o
-  // HTML da WebView quando o progresso for atualizado durante a própria
-  // leitura (o `livro.paginaAtual` muda constantemente enquanto lê).
+  const podeSairRef = useRef(false);
+  const aguardandoConfirmacaoRef = useRef(false);
+  const timeoutFallbackRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const acaoPendenteRef = useRef<any>(null);
+
   const paginaInicialRef = useRef(livro?.paginaAtual ?? 1);
 
   useEffect(() => {
@@ -157,38 +243,70 @@ export default function TelaLeitura() {
     carregarPdf();
   }, [livro?.caminhoArquivoPdf]);
 
-  // Grava qualquer progresso pendente ao sair da tela, mesmo que o
-  // debounce ainda não tenha disparado — antes disso, sair rápido da
-  // leitura fazia o timeout ser cancelado sem nunca chegar a salvar.
   useEffect(() => {
     return () => {
-      if (timeoutDebounce.current) clearTimeout(timeoutDebounce.current);
-      if (paginaPendenteRef.current != null && idLivroRef.current) {
-        atualizarProgressoLeitura(idLivroRef.current, paginaPendenteRef.current);
-      }
+      if (timeoutFallbackRef.current) clearTimeout(timeoutFallbackRef.current);
     };
   }, []);
+
+  function concluirSaida() {
+    aguardandoConfirmacaoRef.current = false;
+    if (timeoutFallbackRef.current) {
+      clearTimeout(timeoutFallbackRef.current);
+      timeoutFallbackRef.current = null;
+    }
+    podeSairRef.current = true;
+    if (acaoPendenteRef.current) {
+      navigation.dispatch(acaoPendenteRef.current);
+      acaoPendenteRef.current = null;
+    }
+  }
 
   function tratarMensagem(evento: WebViewMessageEvent) {
     if (!livro) return;
     try {
       const dados = JSON.parse(evento.nativeEvent.data);
       if (dados.tipo === 'progresso' && typeof dados.paginaAtual === 'number') {
-        paginaPendenteRef.current = dados.paginaAtual;
+        atualizarProgressoLeitura(livro.id, dados.paginaAtual);
 
-        if (timeoutDebounce.current) clearTimeout(timeoutDebounce.current);
-        timeoutDebounce.current = setTimeout(() => {
-          if (paginaPendenteRef.current != null) {
-            atualizarProgressoLeitura(livro.id, paginaPendenteRef.current);
-            paginaPendenteRef.current = null;
-          }
-        }, DEBOUNCE_PROGRESSO_MS);
+        if (aguardandoConfirmacaoRef.current) {
+          concluirSaida();
+        }
       }
     } catch {
-      // Mensagem em formato inesperado — ignora silenciosamente, não é
-      // crítico para a leitura em si.
+      // Mensagem em formato inesperado — ignora silenciosamente.
     }
   }
+
+  useEffect(() => {
+    const unsubscribe = navigation.addListener('beforeRemove', (evento: any) => {
+      if (podeSairRef.current) return;
+
+      evento.preventDefault();
+
+      if (aguardandoConfirmacaoRef.current) return;
+
+      aguardandoConfirmacaoRef.current = true;
+      acaoPendenteRef.current = evento.data.action;
+
+      if (webviewRef.current) {
+        webviewRef.current.injectJavaScript(
+          'window.forcarSincronizacaoImediata && window.forcarSincronizacaoImediata(); true;'
+        );
+      } else {
+        concluirSaida();
+        return;
+      }
+
+      timeoutFallbackRef.current = setTimeout(concluirSaida, TIMEOUT_FALLBACK_FECHAMENTO_MS);
+    });
+
+    return unsubscribe;
+  }, [navigation]);
+
+  const fecharPeloBotao = useCallback(() => {
+    router.back();
+  }, []);
 
   if (!livro) {
     return (
@@ -200,13 +318,14 @@ export default function TelaLeitura() {
 
   return (
     <View style={styles.container}>
-      <Pressable style={styles.botaoVoltar} onPress={() => router.back()}>
+      <Pressable style={styles.botaoVoltar} onPress={fecharPeloBotao}>
         <Feather name="x" size={16} color="#EFE6D8" />
         <Text style={styles.textoBotaoVoltar}>Fechar</Text>
       </Pressable>
 
       {html ? (
         <WebView
+          ref={webviewRef}
           originWhitelist={['*']}
           source={{ html }}
           style={styles.webview}
