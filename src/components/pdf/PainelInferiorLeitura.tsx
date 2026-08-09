@@ -24,6 +24,12 @@ import {
   formatarTempoRestante,
 } from "@/utils/formatarTempoLeitura";
 import {
+  proporcaoParaSegundosPular,
+  segundosParaProporcaoPular,
+  proporcaoParaVelocidadeRolar,
+  velocidadeParaProporcaoRolar,
+} from "@/utils/velocidadeLeituraAutomatica";
+import {
   TemaLeitura,
   OrientacaoLeitura,
   ModoRolagemLeitura,
@@ -88,71 +94,6 @@ const ORDEM_TEMAS: TemaLeitura[] = [
   "noturno",
   "escuro",
 ];
-
-function clampProporcao(v: number) {
-  return Math.min(Math.max(v, 0), 1);
-}
-
-// ---- Conversão proporção (0-1) <-> velocidade real ----
-//
-// Interpolação EXPONENCIAL (escala geométrica/log) em vez de linear.
-// Cada passo igual de proporção corresponde a uma mudança igual em
-// PORCENTAGEM da velocidade, não em segundos brutos — bate com a
-// percepção humana (mesmo padrão usado em sliders de velocidade de
-// vídeo, zoom, etc).
-//
-// Usada tanto no modo de rolagem CONTÍNUO (tipo "pular") quanto no
-// modo PAGINADO — os dois avançam página por tempo, então a mesma
-// escala de segundos por página vale pros dois. Ver `tipoEfetivo`
-// abaixo, que já trata "paginado" como "pular" pra fins de cálculo.
-
-function proporcaoParaSegundosPular(proporcao: number) {
-  const p = clampProporcao(proporcao);
-  // proporcao 0 -> MAX (mais devagar) | proporcao 1 -> MIN (mais rápido)
-  return (
-    VELOCIDADE_PULAR_MAX_SEGUNDOS *
-    Math.pow(
-      VELOCIDADE_PULAR_MIN_SEGUNDOS / VELOCIDADE_PULAR_MAX_SEGUNDOS,
-      p,
-    )
-  );
-}
-
-function segundosParaProporcaoPular(segundos: number) {
-  const s = Math.min(
-    Math.max(segundos, VELOCIDADE_PULAR_MIN_SEGUNDOS),
-    VELOCIDADE_PULAR_MAX_SEGUNDOS,
-  );
-  return clampProporcao(
-    Math.log(s / VELOCIDADE_PULAR_MAX_SEGUNDOS) /
-      Math.log(VELOCIDADE_PULAR_MIN_SEGUNDOS / VELOCIDADE_PULAR_MAX_SEGUNDOS),
-  );
-}
-
-function proporcaoParaVelocidadeRolar(proporcao: number) {
-  const p = clampProporcao(proporcao);
-  // proporcao 0 -> MIN (mais devagar) | proporcao 1 -> MAX (mais rápido)
-  return (
-    VELOCIDADE_ROLAGEM_MIN_PX_SEGUNDO *
-    Math.pow(
-      VELOCIDADE_ROLAGEM_MAX_PX_SEGUNDO / VELOCIDADE_ROLAGEM_MIN_PX_SEGUNDO,
-      p,
-    )
-  );
-}
-
-function velocidadeParaProporcaoRolar(velocidade: number) {
-  const v = Math.min(
-    Math.max(velocidade, VELOCIDADE_ROLAGEM_MIN_PX_SEGUNDO),
-    VELOCIDADE_ROLAGEM_MAX_PX_SEGUNDO,
-  );
-  return clampProporcao(
-    Math.log(v / VELOCIDADE_ROLAGEM_MIN_PX_SEGUNDO) /
-      Math.log(
-        VELOCIDADE_ROLAGEM_MAX_PX_SEGUNDO / VELOCIDADE_ROLAGEM_MIN_PX_SEGUNDO,
-      ),
-  );
-}
 
 export function PainelInferiorLeitura({
   visao,

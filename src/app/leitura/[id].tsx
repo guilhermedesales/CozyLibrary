@@ -12,6 +12,17 @@ import { useCorPapelLeitura } from '@/hooks/useCorPapelLeitura';
 import { useOrientacaoLeitura } from '@/hooks/useOrientacaoLeitura';
 import { COR_SEPARADOR_PAGINAS } from '@/constants/temasLeitura';
 import { PainelInferiorLeitura, VisaoPainelLeitura } from '@/components/pdf/PainelInferiorLeitura';
+import { ControleFlutuanteLeituraAutomatica } from '@/components/pdf/ControleFlutuanteLeituraAutomatica';
+import { TipoLeituraAutomatica } from '@/types/leitura';
+import {
+  nivelParaProporcao,
+  proporcaoParaNivel,
+  proporcaoParaSegundosPular,
+  proporcaoParaVelocidadeRolar,
+  segundosParaProporcaoPular,
+  velocidadeParaProporcaoRolar,
+  NIVEIS_VELOCIDADE_LEITURA_AUTOMATICA,
+} from '@/utils/velocidadeLeituraAutomatica';
 
 const TIMEOUT_FALLBACK_FECHAMENTO_MS = 600;
 const TIMEOUT_FALLBACK_DESBLOQUEIO_SLIDER_MS = 1500;
@@ -175,8 +186,6 @@ function gerarHtmlLeitor(
     }
 
     window.definirModoRolagem = function (modo) {
-      // Rolagem automática não faz sentido fora do modo contínuo —
-      // se estava rolando e o modo mudou, para.
       if (modo !== 'continuo') window.pararRolagemAutomatica();
 
       modoRolagemAtual = modo;
@@ -261,42 +270,15 @@ function gerarHtmlLeitor(
     });
 
     // ---- Leitura automática — modo "rolar" (rolagem suave) ----
-    // Só existe no modo de rolagem 'continuo'. Usa requestAnimationFrame
-    // com delta de tempo real (não um setInterval de passo fixo), pra
-    // rolar em velocidade constante (px/segundo) independente da taxa
-    // de quadros do dispositivo.
     let rolagemAutomaticaAtiva = false;
     let ultimoTimestampRolagem = null;
     let velocidadeRolagemPxPorSegundo = 35;
-
-    // Posição de scroll acumulada em ponto flutuante, mantida À PARTE
-    // de \`window.scrollY\`.
-    //
-    // RAIZ DO BUG "velocidades baixas quase não se movem": chamar
-    // \`window.scrollBy(0, delta)\` com um \`delta\` sub-pixel (ex: a
-    // 6px/s, cada frame de 60fps pede só ~0.1px de rolagem) é
-    // truncado pelo motor de rolagem do WebView A CADA CHAMADA — ele
-    // não guarda o "resto" fracionário de uma chamada pra outra.
-    // Resultado: a esmagadora maioria dos frames virava um no-op
-    // silencioso (arredondado pra 0px), e só ocasionalmente o
-    // navegador arredondava pra cima e rolava 1px de verdade — dando
-    // a sensação de "quase parado" mesmo em velocidades que deveriam
-    // ser lentas, mas perceptíveis.
-    //
-    // A correção: acumular NÓS MESMOS a posição em uma variável JS de
-    // ponto flutuante (que nunca perde o resto fracionário) e chamar
-    // \`scrollTo\` com a posição ABSOLUTA já calculada, em vez de pedir
-    // incrementos pequenos que o navegador trunca a cada chamada.
     let posicaoAcumuladaScroll = 0;
 
     function passoRolagemAutomatica(timestamp) {
       if (!rolagemAutomaticaAtiva) return;
       if (ultimoTimestampRolagem === null) {
         ultimoTimestampRolagem = timestamp;
-        // Ressincroniza o acumulador com a posição real da tela no
-        // instante em que a rolagem automática (re)começa — cobre o
-        // caso do usuário ter rolado manualmente enquanto estava
-        // pausado.
         posicaoAcumuladaScroll = window.scrollY;
       }
       const deltaSegundos = (timestamp - ultimoTimestampRolagem) / 1000;
@@ -328,9 +310,6 @@ function gerarHtmlLeitor(
       ultimoTimestampRolagem = null;
     };
 
-    // Usado só pelo botão "reiniciar" — para e reinicia o loop de
-    // rolagem do zero (zera o timestamp acumulado), sem depender do
-    // guard de "já está rolando" que iniciarRolagemAutomatica tem.
     window.reiniciarRolagemAutomatica = function (velocidadePxPorSegundo) {
       window.pararRolagemAutomatica();
       window.iniciarRolagemAutomatica(velocidadePxPorSegundo);
@@ -617,6 +596,12 @@ export default function TelaLeitura() {
   );
   const continuarAutomaticamenteAoAbrir = useConfiguracaoLeituraStore((s) => s.continuarAutomaticamenteAoAbrir);
   const definirLeituraAutomaticaAtiva = useConfiguracaoLeituraStore((s) => s.definirLeituraAutomaticaAtiva);
+  const definirVelocidadeLeituraAutomatica = useConfiguracaoLeituraStore(
+    (s) => s.definirVelocidadeLeituraAutomatica
+  );
+  const definirVelocidadeRolagemAutomatica = useConfiguracaoLeituraStore(
+    (s) => s.definirVelocidadeRolagemAutomatica
+  );
   const cicloReinicioLeituraAutomatica = useConfiguracaoLeituraStore((s) => s.cicloReinicioLeituraAutomatica);
   const registrarSessao = useEstatisticasLeituraStore((s) => s.registrarSessao);
   useOrientacaoLeitura(orientacao);
@@ -642,6 +627,73 @@ export default function TelaLeitura() {
   useEffect(() => {
     paginaAtualExibidaRef.current = paginaAtualExibida;
   }, [paginaAtualExibida]);
+
+  // ---- Controle flutuante de leitura automática ----
+  const [controleFlutuanteVisivel, setControleFlutuanteVisivel] = useState(false);
+  useEffect(() => {
+    if (leituraAutomaticaAtiva) setControleFlutuanteVisivel(true);
+  }, [leituraAutomaticaAtiva]);
+
+  // Guarda se foi o PRÓPRIO menu avançado (sumário/aparência/leitura)
+  // quem escondeu o widget e pausou a leitura — só nesse caso
+  // restauramos os dois automaticamente ao voltar pra visão 'padrao'.
+  // Sem essa distinção, reabrir o widget depois que o usuário o fechou
+  // manualmente pelo X (ou nunca teve leitura automática ativa) seria
+  // um comportamento indesejado.
+  const escondidoPeloMenuRef = useRef(false);
+
+  // Posição commitada do widget flutuante — vive AQUI (no pai, que
+  // nunca desmonta enquanto a tela de leitura está aberta) justamente
+  // pra sobreviver aos ciclos de esconder/mostrar do próprio widget.
+  const [posicaoControleFlutuante, setPosicaoControleFlutuante] = useState<{ x: number; y: number } | null>(null);
+
+  const tipoEfetivoLeituraAutomatica: TipoLeituraAutomatica =
+    modoRolagem === 'continuo' ? tipoLeituraAutomatica : 'pular';
+
+  const proporcaoVelocidadeAtual =
+    tipoEfetivoLeituraAutomatica === 'rolar'
+      ? velocidadeParaProporcaoRolar(velocidadeRolagemAutomaticaPxSegundo)
+      : segundosParaProporcaoPular(velocidadeLeituraAutomaticaSegundos);
+  const nivelVelocidadeAtual = proporcaoParaNivel(proporcaoVelocidadeAtual);
+
+  function aplicarNivelVelocidadeAutomatica(nivel: number) {
+    const nivelClampado = Math.min(
+      Math.max(nivel, 1),
+      NIVEIS_VELOCIDADE_LEITURA_AUTOMATICA
+    );
+    const proporcao = nivelParaProporcao(nivelClampado);
+    if (tipoEfetivoLeituraAutomatica === 'rolar') {
+      definirVelocidadeRolagemAutomatica(Math.round(proporcaoParaVelocidadeRolar(proporcao)));
+    } else {
+      definirVelocidadeLeituraAutomatica(
+        Math.round(proporcaoParaSegundosPular(proporcao) * 10) / 10
+      );
+    }
+  }
+
+  // Ao abrir qualquer menu avançado (sumário/aparência/leitura): some
+  // com o widget e pausa a leitura automática (evita a página "andar
+  // sozinha" atrás do painel de config e poluir a tela). Ao FECHAR o
+  // menu (voltar pra 'padrao'), se foi este mesmo gesto que causou o
+  // esconder/pausar, desfaz os dois — reabre o widget e retoma a
+  // leitura automática de onde parou.
+  function mudarVisaoPainel(visao: VisaoPainelLeitura) {
+    if (visao !== 'padrao') {
+      if (controleFlutuanteVisivel) {
+        setControleFlutuanteVisivel(false);
+        if (leituraAutomaticaAtiva) {
+          definirLeituraAutomaticaAtiva(false);
+          escondidoPeloMenuRef.current = true;
+        }
+      }
+    } else if (escondidoPeloMenuRef.current) {
+      escondidoPeloMenuRef.current = false;
+      setControleFlutuanteVisivel(true);
+      definirLeituraAutomaticaAtiva(true);
+    }
+    setVisaoPainel(visao);
+  }
+  // ---- fim controle flutuante de leitura automática ----
 
   useEffect(() => {
     async function carregarPdf() {
@@ -680,10 +732,6 @@ export default function TelaLeitura() {
     );
   }, [modoRolagem, html]);
 
-  // "Continuar automaticamente ao abrir": só dispara uma vez, assim
-  // que o HTML termina de carregar — não deve religar sozinho se o
-  // usuário pausar manualmente depois, então usamos um ref pra
-  // garantir que só roda uma vez por abertura de tela.
   const jaAplicouContinuarAoAbrirRef = useRef(false);
   useEffect(() => {
     if (!html || jaAplicouContinuarAoAbrirRef.current) return;
@@ -694,10 +742,6 @@ export default function TelaLeitura() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [html]);
 
-  // Estatísticas: registra a sessão de leitura (tempo gasto nesta
-  // abertura da tela) quando o componente desmonta. Sessões curtas
-  // demais são descartadas dentro do próprio store (ver
-  // DURACAO_MINIMA_SESSAO_SEGUNDOS em useEstatisticasLeituraStore).
   useEffect(() => {
     if (!livro) return;
     const inicioSessaoMs = Date.now();
@@ -709,13 +753,6 @@ export default function TelaLeitura() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [livro?.id]);
 
-  // Leitura automática — modo "pular": avança de página a cada N
-  // segundos. Funciona nos dois modos de rolagem, porque usa a mesma
-  // `selecionarPagina` de sempre. `cicloReinicioLeituraAutomatica` nas
-  // dependências é o que faz o botão "reiniciar" funcionar aqui: ele
-  // não muda nenhum outro valor, só força este efeito a desmontar e
-  // remontar, reiniciando o setInterval (e portanto a contagem) do
-  // zero.
   useEffect(() => {
     if (!leituraAutomaticaAtiva || tipoLeituraAutomatica !== 'pular' || !livro || !html) return;
     const intervalo = setInterval(() => {
@@ -734,12 +771,6 @@ export default function TelaLeitura() {
     cicloReinicioLeituraAutomatica,
   ]);
 
-  // Leitura automática — modo "rolar": rolagem suave e contínua,
-  // controlada inteiramente dentro da WebView (via
-  // requestAnimationFrame, ver `iniciarRolagemAutomatica`). Só faz
-  // sentido no modo de rolagem 'continuo' — a própria função na
-  // WebView já se recusa a iniciar fora dele, mas evitamos até
-  // chamar caso o modo tenha mudado.
   useEffect(() => {
     if (!webviewRef.current || !html) return;
     const deveRolar = leituraAutomaticaAtiva && tipoLeituraAutomatica === 'rolar' && modoRolagem === 'continuo';
@@ -752,12 +783,6 @@ export default function TelaLeitura() {
     }
   }, [leituraAutomaticaAtiva, tipoLeituraAutomatica, modoRolagem, velocidadeRolagemAutomaticaPxSegundo, html]);
 
-  // Efeito dedicado só ao botão "reiniciar" da rolagem suave — fica
-  // separado do efeito acima (que já cobre start/stop/mudança de
-  // velocidade) pra não forçar um "pararRolagemAutomatica" toda vez
-  // que este dispara. `reiniciarRolagemAutomatica` reinicia o
-  // timestamp acumulado do requestAnimationFrame, ignorando o guard
-  // de "já está rolando" que `iniciarRolagemAutomatica` tem.
   const primeiroCicloReinicioRef = useRef(true);
   useEffect(() => {
     if (primeiroCicloReinicioRef.current) {
@@ -801,7 +826,7 @@ export default function TelaLeitura() {
 
       if (dados.tipo === 'toqueNaPagina') {
         if (visaoPainel !== 'padrao') {
-          setVisaoPainel('padrao');
+          mudarVisaoPainel('padrao');
         } else {
           setControlesVisiveis((atual) => !atual);
         }
@@ -814,8 +839,6 @@ export default function TelaLeitura() {
       }
 
       if (dados.tipo === 'rolagemAutomaticaFim') {
-        // Chegou ao fim do PDF rolando sozinho — desliga a leitura
-        // automática (senão ficaria "presa" tentando rolar mais).
         definirLeituraAutomaticaAtiva(false);
         return;
       }
@@ -916,7 +939,7 @@ export default function TelaLeitura() {
       {controlesVisiveis && visaoPainel !== 'padrao' && (
         <Pressable
           style={StyleSheet.absoluteFill}
-          onPress={() => setVisaoPainel('padrao')}
+          onPress={() => mudarVisaoPainel('padrao')}
         />
       )}
 
@@ -931,10 +954,30 @@ export default function TelaLeitura() {
         </View>
       )}
 
+      {controlesVisiveis && controleFlutuanteVisivel && html && (
+        <ControleFlutuanteLeituraAutomatica
+          ativo={leituraAutomaticaAtiva}
+          nivelVelocidade={nivelVelocidadeAtual}
+          totalNiveis={NIVEIS_VELOCIDADE_LEITURA_AUTOMATICA}
+          corFundo={corPapelComBrilho}
+          corTexto={corTexto}
+          corDestaque={corTexto}
+          posicaoInicial={posicaoControleFlutuante}
+          onMudarPosicao={setPosicaoControleFlutuante}
+          onTogglePlayPause={() => definirLeituraAutomaticaAtiva(!leituraAutomaticaAtiva)}
+          onDiminuirVelocidade={() => aplicarNivelVelocidadeAutomatica(nivelVelocidadeAtual - 1)}
+          onAumentarVelocidade={() => aplicarNivelVelocidadeAutomatica(nivelVelocidadeAtual + 1)}
+          onFechar={() => {
+            escondidoPeloMenuRef.current = false;
+            setControleFlutuanteVisivel(false);
+          }}
+        />
+      )}
+
       {controlesVisiveis && (
         <PainelInferiorLeitura
           visao={visaoPainel}
-          onMudarVisao={setVisaoPainel}
+          onMudarVisao={mudarVisaoPainel}
           paginaAtual={paginaAtualExibida}
           totalPaginas={livro.numeroPaginas}
           onSelecionarPagina={selecionarPagina}
