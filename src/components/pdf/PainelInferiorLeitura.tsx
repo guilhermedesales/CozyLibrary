@@ -1,14 +1,25 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { View, Text, Pressable, StyleSheet, Switch, ScrollView, useWindowDimensions } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useConfiguracaoLeituraStore } from '@/stores/useConfiguracaoLeituraStore';
+import { useEstatisticasLeituraStore } from '@/stores/useEstatisticasLeituraStore';
 import { useCorPapelLeitura } from '@/hooks/useCorPapelLeitura';
-import { TEMAS_LEITURA, OPCOES_VELOCIDADE_PULAR_PAGINA, OPCOES_VELOCIDADE_ROLAGEM } from '@/constants/temasLeitura';
+import {
+  TEMAS_LEITURA,
+  VELOCIDADE_PULAR_MIN_SEGUNDOS,
+  VELOCIDADE_PULAR_MAX_SEGUNDOS,
+  VELOCIDADE_ROLAGEM_MIN_PX_SEGUNDO,
+  VELOCIDADE_ROLAGEM_MAX_PX_SEGUNDO,
+  OPCOES_VELOCIDADE_PULAR_PAGINA_MODO_PAGINADO,
+} from '@/constants/temasLeitura';
+import { formatarDuracao, formatarTempoRestante } from '@/utils/formatarTempoLeitura';
 import { TemaLeitura, OrientacaoLeitura, ModoRolagemLeitura, TipoLeituraAutomatica } from '@/types/leitura';
 import { SliderBrilho } from './SliderBrilho';
+import { SliderVelocidadeLeitura } from './SliderVelocidadeLeitura';
 import { BarraProgressoPaginas } from './BarraProgressoPaginas';
 
 export type VisaoPainelLeitura = 'padrao' | 'sumario' | 'aparencia' | 'leitura';
+type SubVisaoLeitura = 'ajustes' | 'estatisticas';
 
 interface Capitulo {
   titulo: string;
@@ -23,6 +34,7 @@ interface PainelInferiorLeituraProps {
   onSelecionarPagina: (pagina: number) => void;
   onInicioArrasto: () => void;
   capitulos: Capitulo[];
+  livroId: string;
 }
 
 const OPCOES_ORIENTACAO: { chave: OrientacaoLeitura; rotulo: string; icone: keyof typeof Feather.glyphMap }[] = [
@@ -44,6 +56,10 @@ const OPCOES_TIPO_LEITURA_AUTOMATICA: { chave: TipoLeituraAutomatica; rotulo: st
 // Ordem de exibição dos temas na tela de Aparência.
 const ORDEM_TEMAS: TemaLeitura[] = ['papel', 'algodao', 'claro', 'sepia', 'noturno', 'escuro'];
 
+function clampProporcao(v: number) {
+  return Math.min(Math.max(v, 0), 1);
+}
+
 export function PainelInferiorLeitura({
   visao,
   onMudarVisao,
@@ -52,12 +68,15 @@ export function PainelInferiorLeitura({
   onSelecionarPagina,
   onInicioArrasto,
   capitulos,
+  livroId,
 }: PainelInferiorLeituraProps) {
   const { height: alturaTela, width: larguraTela } = useWindowDimensions();
   const paisagem = larguraTela > alturaTela;
 
   const { corPapelComBrilho, corTexto } = useCorPapelLeitura();
   const corTextoFraco = corTexto + 'A0';
+
+  const [subVisaoLeitura, setSubVisaoLeitura] = useState<SubVisaoLeitura>('ajustes');
 
   const tema = useConfiguracaoLeituraStore((s) => s.tema);
   const brilho = useConfiguracaoLeituraStore((s) => s.brilho);
@@ -71,11 +90,12 @@ export function PainelInferiorLeitura({
   const velocidadeRolagemAutomaticaPxSegundo = useConfiguracaoLeituraStore(
     (s) => s.velocidadeRolagemAutomaticaPxSegundo
   );
+  const continuarAutomaticamenteAoAbrir = useConfiguracaoLeituraStore((s) => s.continuarAutomaticamenteAoAbrir);
   const definirTema = useConfiguracaoLeituraStore((s) => s.definirTema);
   const definirBrilho = useConfiguracaoLeituraStore((s) => s.definirBrilho);
   const definirOrientacao = useConfiguracaoLeituraStore((s) => s.definirOrientacao);
   const definirModoRolagem = useConfiguracaoLeituraStore((s) => s.definirModoRolagem);
-  const alternarLeituraAutomatica = useConfiguracaoLeituraStore((s) => s.alternarLeituraAutomatica);
+  const definirLeituraAutomaticaAtiva = useConfiguracaoLeituraStore((s) => s.definirLeituraAutomaticaAtiva);
   const definirTipoLeituraAutomatica = useConfiguracaoLeituraStore((s) => s.definirTipoLeituraAutomatica);
   const definirVelocidadeLeituraAutomatica = useConfiguracaoLeituraStore(
     (s) => s.definirVelocidadeLeituraAutomatica
@@ -83,6 +103,12 @@ export function PainelInferiorLeitura({
   const definirVelocidadeRolagemAutomatica = useConfiguracaoLeituraStore(
     (s) => s.definirVelocidadeRolagemAutomatica
   );
+  const definirContinuarAutomaticamenteAoAbrir = useConfiguracaoLeituraStore(
+    (s) => s.definirContinuarAutomaticamenteAoAbrir
+  );
+  const reiniciarLeituraAutomatica = useConfiguracaoLeituraStore((s) => s.reiniciarLeituraAutomatica);
+
+  const estatisticas = useEstatisticasLeituraStore((s) => s.obterEstatisticas(livroId));
 
   const alturaMaximaExpandido = paisagem ? alturaTela * 0.55 : alturaTela * 0.62;
 
@@ -91,7 +117,50 @@ export function PainelInferiorLeitura({
   // 'paginado', tratamos como 'pular' pra fins de exibição/opções,
   // mesmo que o valor salvo no store ainda seja 'rolar' de uma sessão
   // anterior.
-  const tipoEfetivo = modoRolagem === 'continuo' ? tipoLeituraAutomatica : 'pular';
+  const tipoEfetivo: TipoLeituraAutomatica = modoRolagem === 'continuo' ? tipoLeituraAutomatica : 'pular';
+
+  // Slider único de velocidade (proporção 0–1: 🐢 devagar ↔ 🐇
+  // rápido) — só existe no modo de rolagem CONTÍNUO. No modo
+  // paginado, a velocidade é escolhida por 3 botões fixos (ver JSX
+  // abaixo), então esses cálculos nem são usados nesse caso.
+  const proporcaoVelocidadeAtual =
+    tipoEfetivo === 'rolar'
+      ? clampProporcao(
+          (velocidadeRolagemAutomaticaPxSegundo - VELOCIDADE_ROLAGEM_MIN_PX_SEGUNDO) /
+            (VELOCIDADE_ROLAGEM_MAX_PX_SEGUNDO - VELOCIDADE_ROLAGEM_MIN_PX_SEGUNDO)
+        )
+      : clampProporcao(
+          (VELOCIDADE_PULAR_MAX_SEGUNDOS - velocidadeLeituraAutomaticaSegundos) /
+            (VELOCIDADE_PULAR_MAX_SEGUNDOS - VELOCIDADE_PULAR_MIN_SEGUNDOS)
+        );
+
+  function tratarMudancaVelocidade(proporcao: number) {
+    if (tipoEfetivo === 'rolar') {
+      const valor = Math.round(
+        VELOCIDADE_ROLAGEM_MIN_PX_SEGUNDO +
+          proporcao * (VELOCIDADE_ROLAGEM_MAX_PX_SEGUNDO - VELOCIDADE_ROLAGEM_MIN_PX_SEGUNDO)
+      );
+      definirVelocidadeRolagemAutomatica(valor);
+    } else {
+      const valor = Math.round(
+        VELOCIDADE_PULAR_MAX_SEGUNDOS - proporcao * (VELOCIDADE_PULAR_MAX_SEGUNDOS - VELOCIDADE_PULAR_MIN_SEGUNDOS)
+      );
+      definirVelocidadeLeituraAutomatica(valor);
+    }
+  }
+
+  // Estatísticas derivadas — usa só o total já salvo de sessões
+  // anteriores (a sessão em andamento é somada quando a tela de
+  // leitura fecha, ver TelaLeitura). Precisa de um mínimo de dado
+  // acumulado antes de mostrar velocidade/tempo restante, senão a
+  // estimativa fica sem sentido (ex: 1 página em 3 segundos).
+  const dadosSuficientesParaEstimativa = estatisticas.tempoLeituraSegundos >= 60 && paginaAtual > 1;
+  const velocidadeMediaPaginasPorHora = dadosSuficientesParaEstimativa
+    ? paginaAtual / (estatisticas.tempoLeituraSegundos / 3600)
+    : 0;
+  const horasRestantesEstimadas =
+    velocidadeMediaPaginasPorHora > 0 ? (totalPaginas - paginaAtual) / velocidadeMediaPaginasPorHora : Infinity;
+  const progressoPercentual = totalPaginas > 0 ? Math.round((paginaAtual / totalPaginas) * 100) : 0;
 
   function irParaPagina(pagina: number) {
     onSelecionarPagina(pagina);
@@ -146,6 +215,40 @@ export function PainelInferiorLeitura({
             </Text>
             <View style={{ width: 28 }} />
           </View>
+
+          {visao === 'leitura' && (
+            <View style={styles.subTabsLeitura}>
+              <Pressable
+                style={[
+                  styles.subTabLeitura,
+                  { backgroundColor: subVisaoLeitura === 'ajustes' ? corTexto : corTexto + '15' },
+                ]}
+                onPress={() => setSubVisaoLeitura('ajustes')}
+              >
+                <Text
+                  style={[styles.textoOpcao, { color: subVisaoLeitura === 'ajustes' ? corPapelComBrilho : corTexto }]}
+                >
+                  Ajustes
+                </Text>
+              </Pressable>
+              <Pressable
+                style={[
+                  styles.subTabLeitura,
+                  { backgroundColor: subVisaoLeitura === 'estatisticas' ? corTexto : corTexto + '15' },
+                ]}
+                onPress={() => setSubVisaoLeitura('estatisticas')}
+              >
+                <Text
+                  style={[
+                    styles.textoOpcao,
+                    { color: subVisaoLeitura === 'estatisticas' ? corPapelComBrilho : corTexto },
+                  ]}
+                >
+                  Estatísticas
+                </Text>
+              </Pressable>
+            </View>
+          )}
 
           <ScrollView showsVerticalScrollIndicator={false} style={styles.scrollExpandido}>
             {visao === 'sumario' && (
@@ -221,7 +324,7 @@ export function PainelInferiorLeitura({
               </>
             )}
 
-            {visao === 'leitura' && (
+            {visao === 'leitura' && subVisaoLeitura === 'ajustes' && (
               <>
                 <Text style={[styles.rotuloSecao, { color: corTextoFraco }]}>Orientação da tela</Text>
                 <View style={styles.linhaOpcoes}>
@@ -271,68 +374,153 @@ export function PainelInferiorLeitura({
                   </Text>
                 )}
 
+                <Text style={[styles.rotuloSecao, { color: corTextoFraco }]}>Leitura automática</Text>
+
+                <View style={styles.linhaControlesAutoLeitura}>
+                  <Pressable
+                    style={[styles.botaoPlayPause, { backgroundColor: corTexto }]}
+                    onPress={() => definirLeituraAutomaticaAtiva(!leituraAutomaticaAtiva)}
+                  >
+                    <Feather
+                      name={leituraAutomaticaAtiva ? 'pause' : 'play'}
+                      size={20}
+                      color={corPapelComBrilho}
+                    />
+                  </Pressable>
+                  <Pressable
+                    style={[
+                      styles.botaoReiniciar,
+                      { borderColor: corTexto },
+                      !leituraAutomaticaAtiva && styles.botaoReiniciarDesabilitado,
+                    ]}
+                    disabled={!leituraAutomaticaAtiva}
+                    onPress={() => reiniciarLeituraAutomatica()}
+                  >
+                    <Feather name="rotate-ccw" size={16} color={corTexto} />
+                  </Pressable>
+                  <Text style={[styles.rotuloEstadoAutoLeitura, { color: corTextoFraco }]}>
+                    {leituraAutomaticaAtiva ? 'Lendo sozinho…' : 'Pausado'}
+                  </Text>
+                </View>
+
+                {modoRolagem === 'continuo' && (
+                  <View style={styles.linhaOpcoes}>
+                    {OPCOES_TIPO_LEITURA_AUTOMATICA.map((opcao) => {
+                      const ativo = tipoEfetivo === opcao.chave;
+                      return (
+                        <Pressable
+                          key={opcao.chave}
+                          style={[styles.opcao, { backgroundColor: ativo ? corTexto : corTexto + '15' }]}
+                          onPress={() => definirTipoLeituraAutomatica(opcao.chave)}
+                        >
+                          <Text style={[styles.textoOpcao, { color: ativo ? corPapelComBrilho : corTexto }]}>
+                            {opcao.rotulo}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                )}
+
+                <Text style={[styles.rotuloVelocidade, { color: corTextoFraco }]}>Velocidade</Text>
+
+                {modoRolagem === 'continuo' ? (
+                  <View style={styles.containerSliderVelocidade}>
+                    <SliderVelocidadeLeitura
+                      valor={proporcaoVelocidadeAtual}
+                      onAlterar={tratarMudancaVelocidade}
+                      corDestaque={corTexto}
+                      corIcone={corTextoFraco}
+                    />
+                  </View>
+                ) : (
+                  // No modo paginado não existe scroll pra um slider
+                  // contínuo fazer sentido de forma confiável — aqui
+                  // usamos 3 opções fixas, igual ao resto do painel.
+                  <View style={styles.linhaOpcoes}>
+                    {OPCOES_VELOCIDADE_PULAR_PAGINA_MODO_PAGINADO.map((opcao) => {
+                      const ativo = velocidadeLeituraAutomaticaSegundos === opcao.valor;
+                      return (
+                        <Pressable
+                          key={opcao.valor}
+                          style={[styles.opcao, { backgroundColor: ativo ? corTexto : corTexto + '15' }]}
+                          onPress={() => definirVelocidadeLeituraAutomatica(opcao.valor)}
+                        >
+                          <Text style={[styles.textoOpcao, { color: ativo ? corPapelComBrilho : corTexto }]}>
+                            {opcao.rotulo}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                )}
+
                 <View style={styles.linhaLeituraAutomatica}>
                   <View style={{ flex: 1 }}>
-                    <Text style={[styles.rotuloOpcaoSimples, { color: corTexto }]}>Leitura automática</Text>
+                    <Text style={[styles.rotuloOpcaoSimples, { color: corTexto }]}>
+                      Continuar automaticamente ao abrir
+                    </Text>
                     <Text style={[styles.descricaoOpcaoSimples, { color: corTextoFraco }]}>
-                      Avança de página sozinho, num ritmo configurável
+                      Já liga a leitura automática assim que você abrir o livro
                     </Text>
                   </View>
                   <Switch
-                    value={leituraAutomaticaAtiva}
-                    onValueChange={alternarLeituraAutomatica}
+                    value={continuarAutomaticamenteAoAbrir}
+                    onValueChange={definirContinuarAutomaticamenteAoAbrir}
                     trackColor={{ true: corTexto }}
                   />
                 </View>
+                <View style={{ height: 20 }} />
+              </>
+            )}
 
-                {leituraAutomaticaAtiva && (
-                  <>
-                    {modoRolagem === 'continuo' && (
-                      <View style={styles.linhaOpcoes}>
-                        {OPCOES_TIPO_LEITURA_AUTOMATICA.map((opcao) => {
-                          const ativo = tipoEfetivo === opcao.chave;
-                          return (
-                            <Pressable
-                              key={opcao.chave}
-                              style={[styles.opcao, { backgroundColor: ativo ? corTexto : corTexto + '15' }]}
-                              onPress={() => definirTipoLeituraAutomatica(opcao.chave)}
-                            >
-                              <Text style={[styles.textoOpcao, { color: ativo ? corPapelComBrilho : corTexto }]}>
-                                {opcao.rotulo}
-                              </Text>
-                            </Pressable>
-                          );
-                        })}
-                      </View>
-                    )}
-
-                    <View style={styles.linhaOpcoes}>
-                      {(tipoEfetivo === 'rolar' ? OPCOES_VELOCIDADE_ROLAGEM : OPCOES_VELOCIDADE_PULAR_PAGINA).map(
-                        (opcao) => {
-                          const valorAtivo =
-                            tipoEfetivo === 'rolar'
-                              ? velocidadeRolagemAutomaticaPxSegundo
-                              : velocidadeLeituraAutomaticaSegundos;
-                          const ativo = valorAtivo === opcao.valor;
-                          return (
-                            <Pressable
-                              key={opcao.valor}
-                              style={[styles.opcao, { backgroundColor: ativo ? corTexto : corTexto + '15' }]}
-                              onPress={() =>
-                                tipoEfetivo === 'rolar'
-                                  ? definirVelocidadeRolagemAutomatica(opcao.valor)
-                                  : definirVelocidadeLeituraAutomatica(opcao.valor)
-                              }
-                            >
-                              <Text style={[styles.textoOpcao, { color: ativo ? corPapelComBrilho : corTexto }]}>
-                                {opcao.rotulo}
-                              </Text>
-                            </Pressable>
-                          );
-                        }
-                      )}
-                    </View>
-                  </>
+            {visao === 'leitura' && subVisaoLeitura === 'estatisticas' && (
+              <>
+                <View style={styles.gradeEstatisticas}>
+                  <View style={styles.cardEstatistica}>
+                    <Text style={[styles.valorEstatistica, { color: corTexto }]}>{progressoPercentual}%</Text>
+                    <Text style={[styles.rotuloEstatistica, { color: corTextoFraco }]}>Progresso</Text>
+                  </View>
+                  <View style={styles.cardEstatistica}>
+                    <Text style={[styles.valorEstatistica, { color: corTexto }]}>
+                      {estatisticas.tempoLeituraSegundos > 0
+                        ? formatarDuracao(estatisticas.tempoLeituraSegundos)
+                        : '—'}
+                    </Text>
+                    <Text style={[styles.rotuloEstatistica, { color: corTextoFraco }]}>Tempo de leitura</Text>
+                  </View>
+                  <View style={styles.cardEstatistica}>
+                    <Text style={[styles.valorEstatistica, { color: corTexto }]}>
+                      {paginaAtual} / {totalPaginas}
+                    </Text>
+                    <Text style={[styles.rotuloEstatistica, { color: corTextoFraco }]}>Páginas</Text>
+                  </View>
+                  <View style={styles.cardEstatistica}>
+                    <Text style={[styles.valorEstatistica, { color: corTexto }]}>
+                      {dadosSuficientesParaEstimativa
+                        ? `${Math.round(velocidadeMediaPaginasPorHora)} pág/h`
+                        : 'Calculando…'}
+                    </Text>
+                    <Text style={[styles.rotuloEstatistica, { color: corTextoFraco }]}>Velocidade média</Text>
+                  </View>
+                  <View style={styles.cardEstatistica}>
+                    <Text style={[styles.valorEstatistica, { color: corTexto }]}>
+                      {estatisticas.numeroSessoes}
+                    </Text>
+                    <Text style={[styles.rotuloEstatistica, { color: corTextoFraco }]}>Sessões</Text>
+                  </View>
+                  <View style={styles.cardEstatistica}>
+                    <Text style={[styles.valorEstatistica, { color: corTexto }]} numberOfLines={1}>
+                      {dadosSuficientesParaEstimativa ? formatarTempoRestante(horasRestantesEstimadas) : '—'}
+                    </Text>
+                    <Text style={[styles.rotuloEstatistica, { color: corTextoFraco }]}>Tempo restante</Text>
+                  </View>
+                </View>
+                {!dadosSuficientesParaEstimativa && (
+                  <Text style={[styles.dicaModoPaginado, { color: corTextoFraco }]}>
+                    Continue lendo — a velocidade e o tempo restante aparecem depois de um pouco mais de
+                    progresso.
+                  </Text>
                 )}
                 <View style={{ height: 20 }} />
               </>
@@ -387,6 +575,17 @@ const styles = StyleSheet.create({
   tituloExpandido: {
     fontSize: 15,
     fontWeight: '700',
+  },
+  subTabsLeitura: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 14,
+  },
+  subTabLeitura: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 8,
+    borderRadius: 14,
   },
   scrollExpandido: {},
   rotuloSecao: {
@@ -458,6 +657,43 @@ const styles = StyleSheet.create({
     marginTop: -8,
     marginBottom: 20,
   },
+  linhaControlesAutoLeitura: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 16,
+  },
+  botaoPlayPause: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  botaoReiniciar: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  botaoReiniciarDesabilitado: {
+    opacity: 0.35,
+  },
+  rotuloEstadoAutoLeitura: {
+    fontSize: 12,
+    fontWeight: '600',
+    marginLeft: 2,
+  },
+  rotuloVelocidade: {
+    fontSize: 11,
+    fontWeight: '700',
+    marginBottom: 6,
+  },
+  containerSliderVelocidade: {
+    marginBottom: 18,
+  },
   linhaLeituraAutomatica: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -501,5 +737,24 @@ const styles = StyleSheet.create({
   paginaItemCapitulo: {
     fontSize: 12,
     fontWeight: '600',
+  },
+  gradeEstatisticas: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    marginHorizontal: -6,
+  },
+  cardEstatistica: {
+    width: '50%',
+    paddingHorizontal: 6,
+    marginBottom: 16,
+  },
+  valorEstatistica: {
+    fontSize: 20,
+    fontWeight: '800',
+  },
+  rotuloEstatistica: {
+    fontSize: 11,
+    fontWeight: '600',
+    marginTop: 2,
   },
 });

@@ -99,23 +99,31 @@ export const CONFIGURACAO_LEITURA_PADRAO = {
   tipoLeituraAutomatica: 'pular' as const,
   velocidadeLeituraAutomaticaSegundos: 15,
   velocidadeRolagemAutomaticaPxSegundo: 35,
+  continuarAutomaticamenteAoAbrir: false,
 };
 
-// Opções de velocidade quando tipoLeituraAutomatica === 'pular'. Cada
-// uma é o tempo (em segundos) que a leitura automática fica parada
-// numa página antes de avançar pra próxima.
-export const OPCOES_VELOCIDADE_PULAR_PAGINA = [
+// ---- Velocidade da leitura automática ----
+//
+// No modo de rolagem CONTÍNUO (tanto "pular página" quanto "rolar
+// suave"), a velocidade é ajustada por um slider contínuo (ver
+// SliderVelocidadeLeitura) — proporção 0 (🐢 mais devagar) a 1 (🐇
+// mais rápido). A conversão pra segundos/px-por-segundo é feita em
+// PainelInferiorLeitura porque a direção do mapeamento é invertida
+// entre os dois tipos: em "pular", proporção alta = MENOS segundos
+// (mais rápido); em "rolar", proporção alta = MAIS pixels/segundo.
+export const VELOCIDADE_PULAR_MIN_SEGUNDOS = 5; // mais rápido (🐇)
+export const VELOCIDADE_PULAR_MAX_SEGUNDOS = 30; // mais devagar (🐢)
+export const VELOCIDADE_ROLAGEM_MIN_PX_SEGUNDO = 10; // mais devagar (🐢)
+export const VELOCIDADE_ROLAGEM_MAX_PX_SEGUNDO = 80; // mais rápido (🐇)
+
+// No modo de rolagem PAGINADO, não existe slider — "rolar suave" não
+// faz sentido (não há scroll) e o slider contínuo de "pular página"
+// não se adapta bem à navegação por toque no canto da tela, então aí
+// usamos 3 opções fixas (mais previsível pro usuário nesse modo).
+export const OPCOES_VELOCIDADE_PULAR_PAGINA_MODO_PAGINADO = [
   { valor: 25, rotulo: 'Lenta' },
   { valor: 15, rotulo: 'Média' },
   { valor: 8, rotulo: 'Rápida' },
-];
-
-// Opções de velocidade quando tipoLeituraAutomatica === 'rolar'.
-// Pixels de rolagem por segundo.
-export const OPCOES_VELOCIDADE_ROLAGEM = [
-  { valor: 18, rotulo: 'Lenta' },
-  { valor: 35, rotulo: 'Média' },
-  { valor: 60, rotulo: 'Rápida' },
 ];
 
 export const BRILHO_MINIMO = 0.4;

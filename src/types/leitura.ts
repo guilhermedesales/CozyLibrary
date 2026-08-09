@@ -24,4 +24,7 @@ export interface ConfiguracaoLeitura {
   // Usado quando tipoLeituraAutomatica === 'rolar': pixels por
   // segundo de rolagem contínua.
   velocidadeRolagemAutomaticaPxSegundo: number;
+  // Se true, a leitura automática já liga sozinha assim que o livro
+  // é aberto (com o tipo/velocidade salvos da última vez).
+  continuarAutomaticamenteAoAbrir: boolean;
 }

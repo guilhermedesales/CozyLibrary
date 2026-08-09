@@ -7,6 +7,7 @@ import { WebView, WebViewMessageEvent } from 'react-native-webview';
 import { File } from 'expo-file-system';
 import { useBibliotecaStore } from '@/stores/useBibliotecaStore';
 import { useConfiguracaoLeituraStore } from '@/stores/useConfiguracaoLeituraStore';
+import { useEstatisticasLeituraStore } from '@/stores/useEstatisticasLeituraStore';
 import { useCorPapelLeitura } from '@/hooks/useCorPapelLeitura';
 import { useOrientacaoLeitura } from '@/hooks/useOrientacaoLeitura';
 import { COR_SEPARADOR_PAGINAS } from '@/constants/temasLeitura';
@@ -299,6 +300,14 @@ function gerarHtmlLeitor(
       ultimoTimestampRolagem = null;
     };
 
+    // Usado só pelo botão "reiniciar" — para e reinicia o loop de
+    // rolagem do zero (zera o timestamp acumulado), sem depender do
+    // guard de "já está rolando" que iniciarRolagemAutomatica tem.
+    window.reiniciarRolagemAutomatica = function (velocidadePxPorSegundo) {
+      window.pararRolagemAutomatica();
+      window.iniciarRolagemAutomatica(velocidadePxPorSegundo);
+    };
+
     // ---- fim leitura automática / modo de rolagem ----
 
     function capturarPosicoesDosPlaceholders() {
@@ -578,6 +587,10 @@ export default function TelaLeitura() {
   const velocidadeRolagemAutomaticaPxSegundo = useConfiguracaoLeituraStore(
     (s) => s.velocidadeRolagemAutomaticaPxSegundo
   );
+  const continuarAutomaticamenteAoAbrir = useConfiguracaoLeituraStore((s) => s.continuarAutomaticamenteAoAbrir);
+  const definirLeituraAutomaticaAtiva = useConfiguracaoLeituraStore((s) => s.definirLeituraAutomaticaAtiva);
+  const cicloReinicioLeituraAutomatica = useConfiguracaoLeituraStore((s) => s.cicloReinicioLeituraAutomatica);
+  const registrarSessao = useEstatisticasLeituraStore((s) => s.registrarSessao);
   useOrientacaoLeitura(orientacao);
 
   const [html, setHtml] = useState<string | null>(null);
@@ -639,9 +652,42 @@ export default function TelaLeitura() {
     );
   }, [modoRolagem, html]);
 
+  // "Continuar automaticamente ao abrir": só dispara uma vez, assim
+  // que o HTML termina de carregar — não deve religar sozinho se o
+  // usuário pausar manualmente depois, então usamos um ref pra
+  // garantir que só roda uma vez por abertura de tela.
+  const jaAplicouContinuarAoAbrirRef = useRef(false);
+  useEffect(() => {
+    if (!html || jaAplicouContinuarAoAbrirRef.current) return;
+    jaAplicouContinuarAoAbrirRef.current = true;
+    if (continuarAutomaticamenteAoAbrir) {
+      definirLeituraAutomaticaAtiva(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [html]);
+
+  // Estatísticas: registra a sessão de leitura (tempo gasto nesta
+  // abertura da tela) quando o componente desmonta. Sessões curtas
+  // demais são descartadas dentro do próprio store (ver
+  // DURACAO_MINIMA_SESSAO_SEGUNDOS em useEstatisticasLeituraStore).
+  useEffect(() => {
+    if (!livro) return;
+    const inicioSessaoMs = Date.now();
+    const livroId = livro.id;
+    return () => {
+      const segundosNestaSessao = Math.round((Date.now() - inicioSessaoMs) / 1000);
+      registrarSessao(livroId, segundosNestaSessao);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [livro?.id]);
+
   // Leitura automática — modo "pular": avança de página a cada N
   // segundos. Funciona nos dois modos de rolagem, porque usa a mesma
-  // `selecionarPagina` de sempre.
+  // `selecionarPagina` de sempre. `cicloReinicioLeituraAutomatica` nas
+  // dependências é o que faz o botão "reiniciar" funcionar aqui: ele
+  // não muda nenhum outro valor, só força este efeito a desmontar e
+  // remontar, reiniciando o setInterval (e portanto a contagem) do
+  // zero.
   useEffect(() => {
     if (!leituraAutomaticaAtiva || tipoLeituraAutomatica !== 'pular' || !livro || !html) return;
     const intervalo = setInterval(() => {
@@ -651,7 +697,14 @@ export default function TelaLeitura() {
     }, velocidadeLeituraAutomaticaSegundos * 1000);
     return () => clearInterval(intervalo);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [leituraAutomaticaAtiva, tipoLeituraAutomatica, velocidadeLeituraAutomaticaSegundos, livro?.numeroPaginas, html]);
+  }, [
+    leituraAutomaticaAtiva,
+    tipoLeituraAutomatica,
+    velocidadeLeituraAutomaticaSegundos,
+    livro?.numeroPaginas,
+    html,
+    cicloReinicioLeituraAutomatica,
+  ]);
 
   // Leitura automática — modo "rolar": rolagem suave e contínua,
   // controlada inteiramente dentro da WebView (via
@@ -670,6 +723,28 @@ export default function TelaLeitura() {
       webviewRef.current.injectJavaScript('window.pararRolagemAutomatica && window.pararRolagemAutomatica(); true;');
     }
   }, [leituraAutomaticaAtiva, tipoLeituraAutomatica, modoRolagem, velocidadeRolagemAutomaticaPxSegundo, html]);
+
+  // Efeito dedicado só ao botão "reiniciar" da rolagem suave — fica
+  // separado do efeito acima (que já cobre start/stop/mudança de
+  // velocidade) pra não forçar um "pararRolagemAutomatica" toda vez
+  // que este dispara. `reiniciarRolagemAutomatica` reinicia o
+  // timestamp acumulado do requestAnimationFrame, ignorando o guard
+  // de "já está rolando" que `iniciarRolagemAutomatica` tem.
+  const primeiroCicloReinicioRef = useRef(true);
+  useEffect(() => {
+    if (primeiroCicloReinicioRef.current) {
+      primeiroCicloReinicioRef.current = false;
+      return;
+    }
+    if (!webviewRef.current || !html) return;
+    const deveRolar = leituraAutomaticaAtiva && tipoLeituraAutomatica === 'rolar' && modoRolagem === 'continuo';
+    if (deveRolar) {
+      webviewRef.current.injectJavaScript(
+        `window.reiniciarRolagemAutomatica && window.reiniciarRolagemAutomatica(${velocidadeRolagemAutomaticaPxSegundo}); true;`
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cicloReinicioLeituraAutomatica]);
 
   useEffect(() => {
     return () => {
@@ -713,7 +788,7 @@ export default function TelaLeitura() {
       if (dados.tipo === 'rolagemAutomaticaFim') {
         // Chegou ao fim do PDF rolando sozinho — desliga a leitura
         // automática (senão ficaria "presa" tentando rolar mais).
-        useConfiguracaoLeituraStore.setState({ leituraAutomaticaAtiva: false });
+        definirLeituraAutomaticaAtiva(false);
         return;
       }
 
@@ -837,6 +912,7 @@ export default function TelaLeitura() {
           onSelecionarPagina={selecionarPagina}
           onInicioArrasto={iniciarArrastoSlider}
           capitulos={capitulos}
+          livroId={livro.id}
         />
       )}
     </View>
