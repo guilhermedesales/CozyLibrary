@@ -269,13 +269,41 @@ function gerarHtmlLeitor(
     let ultimoTimestampRolagem = null;
     let velocidadeRolagemPxPorSegundo = 35;
 
+    // Posição de scroll acumulada em ponto flutuante, mantida À PARTE
+    // de \`window.scrollY\`.
+    //
+    // RAIZ DO BUG "velocidades baixas quase não se movem": chamar
+    // \`window.scrollBy(0, delta)\` com um \`delta\` sub-pixel (ex: a
+    // 6px/s, cada frame de 60fps pede só ~0.1px de rolagem) é
+    // truncado pelo motor de rolagem do WebView A CADA CHAMADA — ele
+    // não guarda o "resto" fracionário de uma chamada pra outra.
+    // Resultado: a esmagadora maioria dos frames virava um no-op
+    // silencioso (arredondado pra 0px), e só ocasionalmente o
+    // navegador arredondava pra cima e rolava 1px de verdade — dando
+    // a sensação de "quase parado" mesmo em velocidades que deveriam
+    // ser lentas, mas perceptíveis.
+    //
+    // A correção: acumular NÓS MESMOS a posição em uma variável JS de
+    // ponto flutuante (que nunca perde o resto fracionário) e chamar
+    // \`scrollTo\` com a posição ABSOLUTA já calculada, em vez de pedir
+    // incrementos pequenos que o navegador trunca a cada chamada.
+    let posicaoAcumuladaScroll = 0;
+
     function passoRolagemAutomatica(timestamp) {
       if (!rolagemAutomaticaAtiva) return;
-      if (ultimoTimestampRolagem === null) ultimoTimestampRolagem = timestamp;
+      if (ultimoTimestampRolagem === null) {
+        ultimoTimestampRolagem = timestamp;
+        // Ressincroniza o acumulador com a posição real da tela no
+        // instante em que a rolagem automática (re)começa — cobre o
+        // caso do usuário ter rolado manualmente enquanto estava
+        // pausado.
+        posicaoAcumuladaScroll = window.scrollY;
+      }
       const deltaSegundos = (timestamp - ultimoTimestampRolagem) / 1000;
       ultimoTimestampRolagem = timestamp;
 
-      window.scrollBy(0, velocidadeRolagemPxPorSegundo * deltaSegundos);
+      posicaoAcumuladaScroll += velocidadeRolagemPxPorSegundo * deltaSegundos;
+      window.scrollTo(0, posicaoAcumuladaScroll);
 
       const chegouAoFim = window.innerHeight + window.scrollY >= document.body.scrollHeight - 2;
       if (chegouAoFim) {

@@ -36,14 +36,26 @@ export function BarraProgressoPaginas({
   const larguraRef = useRef(0);
   const [proporcaoArrastando, setProporcaoArrastando] = useState<number | null>(null);
 
-  // IMPORTANTE: no início do gesto (onPanResponderGrant), a
-  // proporção de partida vem da PÁGINA ATUAL já conhecida — NUNCA da
-  // posição absoluta do toque na tela via `measure()`/`pageX`.
-  // `measure()` é assíncrono e pode voltar desatualizado (ex: logo
-  // depois que o painel aparece), fazendo a proporção inicial vir
-  // errada e o slider "teleportar". Usando a página atual como ponto
-  // de partida e só o delta do gesto (`gestureState.dx`) a partir
-  // dali, o resultado nunca depende de medir a posição na tela.
+  // Referência à trilha e sua posição ABSOLUTA na tela (medida via
+  // `measure()`). Usamos isso em vez de `locationX` do evento de
+  // toque porque `locationX` é relativo ao subview que efetivamente
+  // capturou o toque — e como a alça (bolinha) é uma View absoluta
+  // sobreposta à trilha, um toque que "aterrissa" nela dá um
+  // `locationX` relativo À ALÇA, não à trilha inteira. Isso causava
+  // o teleporte ocasional: ao começar o arrasto bem em cima da
+  // bolinha, a proporção inicial calculada vinha errada. `pageX`
+  // (posição absoluta do toque na tela) menos a posição absoluta da
+  // trilha é imune a isso, não importa qual subview recebeu o toque.
+  const trilhaRef = useRef<View>(null);
+  const posicaoAbsolutaXRef = useRef(0);
+
+  // Proporção de onde o dedo tocou no início do gesto. Nos eventos de
+  // "move" seguintes NÃO recomputamos a partir da posição do toque de
+  // novo — usamos `gestureState.dx` (delta acumulado desde o início
+  // do gesto, calculado de forma estável pelo próprio PanResponder) e
+  // somamos a este valor inicial. Reamostrar a posição a cada evento
+  // é o que causava o "pulo"/teleporte quando o gesto competia
+  // com outro responder por perto.
   const proporcaoInicioGestoRef = useRef(0);
 
   // Depois que o dedo solta, a página escolhida ainda não chegou de
@@ -63,10 +75,16 @@ export function BarraProgressoPaginas({
   function tratarLayout(evento: LayoutChangeEvent) {
     larguraRef.current = evento.nativeEvent.layout.width;
     setLargura(evento.nativeEvent.layout.width);
+    // measure() dá a posição absoluta real da trilha na tela — sempre
+    // atualizada de novo aqui porque a tela pode rotacionar/mudar de
+    // layout (orientação retrato/paisagem) e a posição muda junto.
+    trilhaRef.current?.measure((_x, _y, _largura, _altura, pageX) => {
+      posicaoAbsolutaXRef.current = pageX;
+    });
   }
 
-  function proporcaoDaPagina(pagina: number) {
-    return totalPaginas > 1 ? clamp((pagina - 1) / (totalPaginas - 1), 0, 1) : 0;
+  function proporcaoPelaPosicaoAbsolutaX(pageX: number) {
+    return clamp((pageX - posicaoAbsolutaXRef.current) / larguraRef.current, 0, 1);
   }
 
   function paginaPelaProporcao(proporcao: number) {
@@ -78,12 +96,12 @@ export function BarraProgressoPaginas({
       onStartShouldSetPanResponder: () => true,
       onMoveShouldSetPanResponder: () => true,
       // Impede que outro componente "roube" o gesto no meio do
-      // arrasto.
+      // arrasto (mesma causa raiz do bug no SliderBrilho).
       onPanResponderTerminationRequest: () => false,
       onShouldBlockNativeResponder: () => true,
-      onPanResponderGrant: () => {
+      onPanResponderGrant: (evento) => {
         onInicioArrasto();
-        const proporcaoInicial = proporcaoDaPagina(paginaOtimista ?? paginaAtual);
+        const proporcaoInicial = proporcaoPelaPosicaoAbsolutaX(evento.nativeEvent.pageX);
         proporcaoInicioGestoRef.current = proporcaoInicial;
         setProporcaoArrastando(proporcaoInicial);
       },
@@ -106,7 +124,8 @@ export function BarraProgressoPaginas({
   ).current;
 
   const paginaBase = paginaOtimista ?? paginaAtual;
-  const proporcaoExibida = proporcaoArrastando ?? proporcaoDaPagina(paginaBase);
+  const proporcaoExibida =
+    proporcaoArrastando ?? (totalPaginas > 1 ? (paginaBase - 1) / (totalPaginas - 1) : 0);
   const posicaoAlcaX = proporcaoExibida * largura;
   const paginaExibida = proporcaoArrastando !== null ? paginaPelaProporcao(proporcaoArrastando) : paginaBase;
 
@@ -137,7 +156,12 @@ export function BarraProgressoPaginas({
           <Feather name="chevron-left" size={18} color={corTexto} />
         </Pressable>
 
-        <View style={styles.trilhaContainer} onLayout={tratarLayout} {...panResponder.panHandlers}>
+        <View
+          ref={trilhaRef}
+          style={styles.trilhaContainer}
+          onLayout={tratarLayout}
+          {...panResponder.panHandlers}
+        >
           <View style={[styles.trilha, { backgroundColor: corTexto + '25' }]}>
             <View style={[styles.preenchimento, { width: posicaoAlcaX, backgroundColor: corDestaque }]} />
           </View>

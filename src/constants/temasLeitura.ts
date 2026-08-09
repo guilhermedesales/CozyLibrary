@@ -98,33 +98,41 @@ export const CONFIGURACAO_LEITURA_PADRAO = {
   leituraAutomaticaAtiva: false,
   tipoLeituraAutomatica: 'pular' as const,
   velocidadeLeituraAutomaticaSegundos: 15,
-  velocidadeRolagemAutomaticaPxSegundo: 35,
+  // Nível 5 de 10 dentro do novo range (6-100px/s) — ritmo médio,
+  // confortável como ponto de partida.
+  velocidadeRolagemAutomaticaPxSegundo: 21,
   continuarAutomaticamenteAoAbrir: false,
 };
 
 // ---- Velocidade da leitura automática ----
 //
-// No modo de rolagem CONTÍNUO (tanto "pular página" quanto "rolar
-// suave"), a velocidade é ajustada por um slider contínuo (ver
-// SliderVelocidadeLeitura) — proporção 0 (🐢 mais devagar) a 1 (🐇
-// mais rápido). A conversão pra segundos/px-por-segundo é feita em
+// Usado nos DOIS modos de rolagem (contínuo e paginado) pelo mesmo
+// slider de 10 níveis (ver SliderVelocidadeLeitura + tratamento em
+// PainelInferiorLeitura) — proporção 0 (mais devagar) a 1 (mais
+// rápido). A conversão pra segundos/px-por-segundo é feita em
 // PainelInferiorLeitura porque a direção do mapeamento é invertida
 // entre os dois tipos: em "pular", proporção alta = MENOS segundos
-// (mais rápido); em "rolar", proporção alta = MAIS pixels/segundo.
-export const VELOCIDADE_PULAR_MIN_SEGUNDOS = 5; // mais rápido (🐇)
-export const VELOCIDADE_PULAR_MAX_SEGUNDOS = 30; // mais devagar (🐢)
-export const VELOCIDADE_ROLAGEM_MIN_PX_SEGUNDO = 10; // mais devagar (🐢)
-export const VELOCIDADE_ROLAGEM_MAX_PX_SEGUNDO = 80; // mais rápido (🐇)
+// (mais rápido); em "rolar" (só existe no modo contínuo), proporção
+// alta = MAIS pixels/segundo.
+export const VELOCIDADE_PULAR_MIN_SEGUNDOS = 5; // mais rápido  
+export const VELOCIDADE_PULAR_MAX_SEGUNDOS = 30; // mais devagar  
 
-// No modo de rolagem PAGINADO, não existe slider — "rolar suave" não
-// faz sentido (não há scroll) e o slider contínuo de "pular página"
-// não se adapta bem à navegação por toque no canto da tela, então aí
-// usamos 3 opções fixas (mais previsível pro usuário nesse modo).
-export const OPCOES_VELOCIDADE_PULAR_PAGINA_MODO_PAGINADO = [
-  { valor: 25, rotulo: 'Lenta' },
-  { valor: 15, rotulo: 'Média' },
-  { valor: 8, rotulo: 'Rápida' },
-];
+// RANGE DE ROLAGEM — recalibrado de 15-300 pra 6-100 px/segundo.
+//
+// O range anterior (15-300) tecnicamente tinha 10 valores distintos,
+// mas espremia toda a faixa "utilizável pra ler enquanto rola" nos
+// primeiros 2-3 níveis, e o resto (até 300px/s!) virava rolagem tipo
+// "avançar rápido" — inútil pra leitura de verdade. Resultado: 1-2
+// pareciam "parados" (perto do limiar de percepção), 3-5 já
+// pareciam "tudo rápido demais", e só os últimos níveis (que já
+// eram rápidos demais pra ler) mostravam diferença.
+//
+// Com 6-100, os 10 níveis ficam: 6, 8, 11, 15, 21, 29, 39, 54, 73,
+// 100 px/s — cobrindo desde bem devagar até um teto que ainda dá
+// pra acompanhar lendo, sem a "zona morta" nem a "zona inútil"
+// anteriores.
+export const VELOCIDADE_ROLAGEM_MIN_PX_SEGUNDO = 6; // mais devagar  
+export const VELOCIDADE_ROLAGEM_MAX_PX_SEGUNDO = 100; // mais rápido  
 
 export const BRILHO_MINIMO = 0.4;
 export const BRILHO_MAXIMO = 1;
