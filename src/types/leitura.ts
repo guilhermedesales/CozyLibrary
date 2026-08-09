@@ -2,9 +2,14 @@ export type TemaLeitura = 'papel' | 'claro' | 'algodao' | 'sepia' | 'noturno' | 
 
 export type OrientacaoLeitura = 'auto' | 'retrato' | 'paisagem';
 
-// Ainda não implementados de verdade (ver observação na tela de
-// leitura) — só guardados aqui pra já existir o tipo quando entrarem.
 export type ModoRolagemLeitura = 'continuo' | 'paginado';
+
+// 'pular': avança pra próxima página de uma vez, de tempos em tempos
+//          — funciona nos dois modos de rolagem.
+// 'rolar': rola a tela suavemente, em velocidade constante — só faz
+//          sentido (e só fica disponível) no modo de rolagem
+//          'continuo', já que no 'paginado' não existe scroll.
+export type TipoLeituraAutomatica = 'pular' | 'rolar';
 
 export interface ConfiguracaoLeitura {
   tema: TemaLeitura;
@@ -12,4 +17,11 @@ export interface ConfiguracaoLeitura {
   orientacao: OrientacaoLeitura;
   modoRolagem: ModoRolagemLeitura;
   leituraAutomaticaAtiva: boolean;
+  tipoLeituraAutomatica: TipoLeituraAutomatica;
+  // Usado quando tipoLeituraAutomatica === 'pular': segundos parado
+  // em cada página antes de avançar.
+  velocidadeLeituraAutomaticaSegundos: number;
+  // Usado quando tipoLeituraAutomatica === 'rolar': pixels por
+  // segundo de rolagem contínua.
+  velocidadeRolagemAutomaticaPxSegundo: number;
 }

@@ -96,7 +96,27 @@ export const CONFIGURACAO_LEITURA_PADRAO = {
   orientacao: 'auto' as const,
   modoRolagem: 'continuo' as const,
   leituraAutomaticaAtiva: false,
+  tipoLeituraAutomatica: 'pular' as const,
+  velocidadeLeituraAutomaticaSegundos: 15,
+  velocidadeRolagemAutomaticaPxSegundo: 35,
 };
+
+// Opções de velocidade quando tipoLeituraAutomatica === 'pular'. Cada
+// uma é o tempo (em segundos) que a leitura automática fica parada
+// numa página antes de avançar pra próxima.
+export const OPCOES_VELOCIDADE_PULAR_PAGINA = [
+  { valor: 25, rotulo: 'Lenta' },
+  { valor: 15, rotulo: 'Média' },
+  { valor: 8, rotulo: 'Rápida' },
+];
+
+// Opções de velocidade quando tipoLeituraAutomatica === 'rolar'.
+// Pixels de rolagem por segundo.
+export const OPCOES_VELOCIDADE_ROLAGEM = [
+  { valor: 18, rotulo: 'Lenta' },
+  { valor: 35, rotulo: 'Média' },
+  { valor: 60, rotulo: 'Rápida' },
+];
 
 export const BRILHO_MINIMO = 0.4;
 export const BRILHO_MAXIMO = 1;

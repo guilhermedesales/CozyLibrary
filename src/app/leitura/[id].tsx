@@ -22,7 +22,8 @@ function gerarHtmlLeitor(
   corFundoInicial: string,
   filtroCanvasInicial: string,
   filtroImagensInicial: string,
-  brilhoInicial: number
+  brilhoInicial: number,
+  modoRolagemInicial: string
 ): string {
   return `
 <!DOCTYPE html>
@@ -38,6 +39,11 @@ function gerarHtmlLeitor(
       transition: background-color 0.25s ease;
       overflow-x: hidden;
     }
+    body.modo-paginado-body {
+      overflow: hidden;
+      height: 100vh;
+      width: 100vw;
+    }
     .pagina-placeholder {
       display: block;
       margin: 0 auto;
@@ -50,6 +56,38 @@ function gerarHtmlLeitor(
       height: 100%;
       transition: filter 0.2s ease;
     }
+    #paginas.modo-paginado {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+    }
+    #paginas.modo-paginado .pagina-placeholder {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      display: none;
+      border-bottom: none;
+      margin: 0;
+    }
+    #paginas.modo-paginado .pagina-placeholder.pagina-ativa {
+      display: block;
+    }
+    #zona-esquerda, #zona-direita {
+      position: fixed;
+      top: 0;
+      bottom: 0;
+      width: 28%;
+      z-index: 500;
+      pointer-events: none;
+    }
+    body.modo-paginado-body #zona-esquerda,
+    body.modo-paginado-body #zona-direita {
+      pointer-events: auto;
+    }
+    #zona-esquerda { left: 0; }
+    #zona-direita { right: 0; }
     #overlay-brilho {
       position: fixed;
       inset: 0;
@@ -63,6 +101,8 @@ function gerarHtmlLeitor(
 </head>
 <body>
   <div id="paginas"></div>
+  <div id="zona-esquerda"></div>
+  <div id="zona-direita"></div>
   <div id="overlay-brilho"></div>
   <script>
     const { pdfjsLib } = globalThis;
@@ -73,6 +113,8 @@ function gerarHtmlLeitor(
     const MARGEM_LATERAL_PX = 4;
     const DPR_MAXIMO = ${DPR_MAXIMO_RENDERIZACAO};
     const MARGEM_PRE_RENDERIZACAO = '150% 0px 150% 0px';
+    const LIMIAR_SWIPE_PX = 50;
+    const LIMIAR_SWIPE_VERTICAL_MAX_PX = 60;
 
     let documento = null;
     let paginasCache = {};
@@ -83,15 +125,14 @@ function gerarHtmlLeitor(
     let dpr = 1;
 
     let paginasInfo = [];
-    let paginaAtualEnviada = null;
+    let paginaAtualEnviada = PAGINA_INICIAL;
     let timeoutDebounceScroll = null;
     let timeoutDebounceResize = null;
     let prontoParaRastrear = false;
     let navegandoProgramaticamente = false;
 
-    // Cor de papel ATUAL (mesma corPapel usada pelo body). Diferente
-    // do filtro CSS, essa cor é pintada de verdade nos pixels do
-    // canvas — não é uma aproximação visual, é a MESMA cor, exata.
+    let modoRolagemAtual = '${modoRolagemInicial}';
+
     let corFundoAtual = '${corFundoInicial}';
     let filtroTextoAtual = '${filtroCanvasInicial}';
     let filtroImagensAtual = '${filtroImagensInicial}';
@@ -104,10 +145,6 @@ function gerarHtmlLeitor(
       const overlay = document.getElementById('overlay-brilho');
       if (overlay) overlay.style.opacity = String(1 - brilho);
 
-      // Diferente do filtro (que é instantâneo), a cor de fundo real
-      // da página está pintada nos pixels do canvas desde a
-      // renderização — então trocar de tema exige REDESENHAR as
-      // páginas já renderizadas, não só reaplicar um filtro CSS.
       Object.keys(canvasesPorPagina).forEach((chave) => {
         const numeroPagina = parseInt(chave, 10);
         const canvas = canvasesPorPagina[numeroPagina];
@@ -122,18 +159,66 @@ function gerarHtmlLeitor(
       canvas.style.filter = canvas.dataset.temImagem === '1' ? filtroImagensAtual : filtroTextoAtual;
     }
 
-    // Navegação programática: em vez de "torcer" pra que um timeout
-    // fixo tenha sido tempo suficiente, esperamos dois
-    // requestAnimationFrame (garante que o layout/scroll já assentou de
-    // verdade) e SÓ ENTÃO avisamos o RN que a navegação terminou. O RN
-    // só volta a aceitar mensagens de progresso normais depois dessa
-    // confirmação real — não de um cronômetro.
+    // ---- Modo de rolagem (contínuo vs paginado) ----
+
+    function mostrarSomentePaginaAtiva(numero) {
+      document.querySelectorAll('.pagina-placeholder').forEach((el) => {
+        el.classList.toggle('pagina-ativa', parseInt(el.dataset.numeroPagina, 10) === numero);
+      });
+      const canvas = canvasesPorPagina[numero];
+      if (canvas) renderizarPaginaNoCanvas(numero, canvas);
+      const vizinhaAnterior = canvasesPorPagina[numero - 1];
+      if (vizinhaAnterior) renderizarPaginaNoCanvas(numero - 1, vizinhaAnterior);
+      const vizinhaSeguinte = canvasesPorPagina[numero + 1];
+      if (vizinhaSeguinte) renderizarPaginaNoCanvas(numero + 1, vizinhaSeguinte);
+    }
+
+    window.definirModoRolagem = function (modo) {
+      // Rolagem automática não faz sentido fora do modo contínuo —
+      // se estava rolando e o modo mudou, para.
+      if (modo !== 'continuo') window.pararRolagemAutomatica();
+
+      modoRolagemAtual = modo;
+      const container = document.getElementById('paginas');
+      if (!container) return;
+
+      if (modo === 'paginado') {
+        container.classList.add('modo-paginado');
+        document.body.classList.add('modo-paginado-body');
+        mostrarSomentePaginaAtiva(paginaAtualEnviada);
+      } else {
+        container.classList.remove('modo-paginado');
+        document.body.classList.remove('modo-paginado-body');
+        document.querySelectorAll('.pagina-placeholder').forEach((el) => el.classList.remove('pagina-ativa'));
+        capturarPosicoesDosPlaceholders();
+        window.irParaPagina(paginaAtualEnviada);
+      }
+    };
+
     window.irParaPagina = function (numero) {
-      const alvo = document.querySelector('.pagina-placeholder[data-numero-pagina="' + numero + '"]');
-      if (!alvo) return;
-      navegandoProgramaticamente = true;
-      alvo.scrollIntoView({ behavior: 'auto', block: 'start' });
+      if (documento) numero = Math.max(1, Math.min(numero, documento.numPages));
       paginaAtualEnviada = numero;
+      navegandoProgramaticamente = true;
+
+      if (modoRolagemAtual === 'paginado') {
+        mostrarSomentePaginaAtiva(numero);
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            navegandoProgramaticamente = false;
+            window.ReactNativeWebView.postMessage(
+              JSON.stringify({ tipo: 'navegacaoConcluida', pagina: numero })
+            );
+          });
+        });
+        return;
+      }
+
+      const alvo = document.querySelector('.pagina-placeholder[data-numero-pagina="' + numero + '"]');
+      if (!alvo) {
+        navegandoProgramaticamente = false;
+        return;
+      }
+      alvo.scrollIntoView({ behavior: 'auto', block: 'start' });
 
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
@@ -144,6 +229,77 @@ function gerarHtmlLeitor(
         });
       });
     };
+
+    document.getElementById('zona-esquerda').addEventListener('click', () => {
+      if (modoRolagemAtual !== 'paginado') return;
+      window.irParaPagina(paginaAtualEnviada - 1);
+    });
+    document.getElementById('zona-direita').addEventListener('click', () => {
+      if (modoRolagemAtual !== 'paginado') return;
+      window.irParaPagina(paginaAtualEnviada + 1);
+    });
+
+    let inicioToqueX = null;
+    let inicioToqueY = null;
+    document.body.addEventListener('touchstart', (evento) => {
+      if (modoRolagemAtual !== 'paginado' || !evento.touches[0]) return;
+      inicioToqueX = evento.touches[0].clientX;
+      inicioToqueY = evento.touches[0].clientY;
+    });
+    document.body.addEventListener('touchend', (evento) => {
+      if (modoRolagemAtual !== 'paginado' || inicioToqueX === null || !evento.changedTouches[0]) return;
+      const toqueFinal = evento.changedTouches[0];
+      const deltaX = toqueFinal.clientX - inicioToqueX;
+      const deltaY = toqueFinal.clientY - inicioToqueY;
+      inicioToqueX = null;
+      inicioToqueY = null;
+      if (Math.abs(deltaX) > LIMIAR_SWIPE_PX && Math.abs(deltaY) < LIMIAR_SWIPE_VERTICAL_MAX_PX) {
+        if (deltaX < 0) window.irParaPagina(paginaAtualEnviada + 1);
+        else window.irParaPagina(paginaAtualEnviada - 1);
+      }
+    });
+
+    // ---- Leitura automática — modo "rolar" (rolagem suave) ----
+    // Só existe no modo de rolagem 'continuo'. Usa requestAnimationFrame
+    // com delta de tempo real (não um setInterval de passo fixo), pra
+    // rolar em velocidade constante (px/segundo) independente da taxa
+    // de quadros do dispositivo.
+    let rolagemAutomaticaAtiva = false;
+    let ultimoTimestampRolagem = null;
+    let velocidadeRolagemPxPorSegundo = 35;
+
+    function passoRolagemAutomatica(timestamp) {
+      if (!rolagemAutomaticaAtiva) return;
+      if (ultimoTimestampRolagem === null) ultimoTimestampRolagem = timestamp;
+      const deltaSegundos = (timestamp - ultimoTimestampRolagem) / 1000;
+      ultimoTimestampRolagem = timestamp;
+
+      window.scrollBy(0, velocidadeRolagemPxPorSegundo * deltaSegundos);
+
+      const chegouAoFim = window.innerHeight + window.scrollY >= document.body.scrollHeight - 2;
+      if (chegouAoFim) {
+        rolagemAutomaticaAtiva = false;
+        window.ReactNativeWebView.postMessage(JSON.stringify({ tipo: 'rolagemAutomaticaFim' }));
+        return;
+      }
+      requestAnimationFrame(passoRolagemAutomatica);
+    }
+
+    window.iniciarRolagemAutomatica = function (velocidadePxPorSegundo) {
+      if (modoRolagemAtual !== 'continuo') return;
+      velocidadeRolagemPxPorSegundo = velocidadePxPorSegundo;
+      if (rolagemAutomaticaAtiva) return;
+      rolagemAutomaticaAtiva = true;
+      ultimoTimestampRolagem = null;
+      requestAnimationFrame(passoRolagemAutomatica);
+    };
+
+    window.pararRolagemAutomatica = function () {
+      rolagemAutomaticaAtiva = false;
+      ultimoTimestampRolagem = null;
+    };
+
+    // ---- fim leitura automática / modo de rolagem ----
 
     function capturarPosicoesDosPlaceholders() {
       const elementos = document.querySelectorAll('.pagina-placeholder');
@@ -173,6 +329,15 @@ function gerarHtmlLeitor(
     function enviarProgresso(forcar) {
       if (navegandoProgramaticamente && !forcar) return;
       if (!prontoParaRastrear && !forcar) return;
+
+      if (modoRolagemAtual === 'paginado') {
+        if (!forcar) return;
+        window.ReactNativeWebView.postMessage(
+          JSON.stringify({ tipo: 'progresso', paginaAtual: paginaAtualEnviada })
+        );
+        return;
+      }
+
       capturarPosicoesDosPlaceholders();
       const pagina = calcularPaginaVisivel();
       if (pagina === null) return;
@@ -184,7 +349,7 @@ function gerarHtmlLeitor(
     }
 
     function agendarEnvioComDebounce() {
-      if (!prontoParaRastrear || navegandoProgramaticamente) return;
+      if (!prontoParaRastrear || navegandoProgramaticamente || modoRolagemAtual === 'paginado') return;
       if (timeoutDebounceScroll) clearTimeout(timeoutDebounceScroll);
       timeoutDebounceScroll = setTimeout(() => enviarProgresso(false), 400);
     }
@@ -232,8 +397,6 @@ function gerarHtmlLeitor(
       canvas.width = viewport.width;
       canvas.height = viewport.height;
 
-      // Renderiza a página normalmente (fundo branco padrão) numa
-      // camada separada, fora da tela.
       const camadaOffscreen = document.createElement('canvas');
       camadaOffscreen.width = viewport.width;
       camadaOffscreen.height = viewport.height;
@@ -243,17 +406,9 @@ function gerarHtmlLeitor(
       const usaInversaoDeCor = filtroTextoAtual.indexOf('invert') !== -1;
 
       if (usaInversaoDeCor) {
-        // Temas escuros: precisam do branco "normal" intacto, é o
-        // filtro invert() (aplicado depois, via CSS) que vira tudo.
         ctxFinal.globalCompositeOperation = 'source-over';
         ctxFinal.drawImage(camadaOffscreen, 0, 0);
       } else {
-        // Pinta o canvas final com a cor EXATA do papel
-        // (corFundoAtual — a mesma do body e do painel inferior) e
-        // depois desenha a página por cima em modo 'multiply': áreas
-        // brancas da página viram exatamente corFundoAtual, texto
-        // escuro continua escuro. Composição padrão do Canvas 2D, não
-        // depende de nenhum parâmetro específico do pdf.js.
         ctxFinal.globalCompositeOperation = 'source-over';
         ctxFinal.fillStyle = corFundoAtual;
         ctxFinal.fillRect(0, 0, canvas.width, canvas.height);
@@ -315,7 +470,7 @@ function gerarHtmlLeitor(
       if (!documento) return;
       if (timeoutDebounceResize) clearTimeout(timeoutDebounceResize);
       timeoutDebounceResize = setTimeout(() => {
-        const paginaFixar = calcularPaginaVisivel() || PAGINA_INICIAL;
+        const paginaFixar = modoRolagemAtual === 'paginado' ? paginaAtualEnviada : (calcularPaginaVisivel() || PAGINA_INICIAL);
         recalcularLayout();
         window.irParaPagina(paginaFixar);
       }, 200);
@@ -385,7 +540,11 @@ function gerarHtmlLeitor(
 
       capturarPosicoesDosPlaceholders();
 
-      if (PAGINA_INICIAL > 1) {
+      if (modoRolagemAtual === 'paginado') {
+        container.classList.add('modo-paginado');
+        document.body.classList.add('modo-paginado-body');
+        mostrarSomentePaginaAtiva(PAGINA_INICIAL);
+      } else if (PAGINA_INICIAL > 1) {
         window.irParaPagina(PAGINA_INICIAL);
       }
 
@@ -407,15 +566,18 @@ export default function TelaLeitura() {
   const atualizarProgressoLeitura = useBibliotecaStore((s) => s.atualizarProgressoLeitura);
   const navigation = useNavigation();
 
-  // Fonte ÚNICA da cor de papel ativa. `corPapel` (cor "pura" do
-  // tema) alimenta a WebView, que já escurece a página sozinha via
-  // overlay quando o brilho está abaixo de 100%. `corPapelComBrilho`
-  // é a mesma cor já escurecida na mesma proporção — usada em
-  // qualquer superfície NATIVA (fora da WebView) que deve parecer a
-  // mesma folha, como o container de fundo e o botão de voltar.
   const { corPapel, corPapelComBrilho, corTexto, filtroCanvas, filtroImagens } = useCorPapelLeitura();
   const brilho = useConfiguracaoLeituraStore((s) => s.brilho);
   const orientacao = useConfiguracaoLeituraStore((s) => s.orientacao);
+  const modoRolagem = useConfiguracaoLeituraStore((s) => s.modoRolagem);
+  const leituraAutomaticaAtiva = useConfiguracaoLeituraStore((s) => s.leituraAutomaticaAtiva);
+  const tipoLeituraAutomatica = useConfiguracaoLeituraStore((s) => s.tipoLeituraAutomatica);
+  const velocidadeLeituraAutomaticaSegundos = useConfiguracaoLeituraStore(
+    (s) => s.velocidadeLeituraAutomaticaSegundos
+  );
+  const velocidadeRolagemAutomaticaPxSegundo = useConfiguracaoLeituraStore(
+    (s) => s.velocidadeRolagemAutomaticaPxSegundo
+  );
   useOrientacaoLeitura(orientacao);
 
   const [html, setHtml] = useState<string | null>(null);
@@ -429,36 +591,38 @@ export default function TelaLeitura() {
   const timeoutFallbackRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const acaoPendenteRef = useRef<any>(null);
 
-  // Bloqueia mensagens de progresso vindas do scroll enquanto uma
-  // navegação (clique/arrasto no slider) está em andamento. É liberado
-  // pela confirmação real da WebView ('navegacaoConcluida'), com um
-  // timeout de segurança bem maior só como rede de proteção.
   const arrastandoSliderRef = useRef(false);
   const timeoutSeguroSliderRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const paginaInicialRef = useRef(livro?.paginaAtual ?? 1);
   const [paginaAtualExibida, setPaginaAtualExibida] = useState(paginaInicialRef.current);
 
+  const paginaAtualExibidaRef = useRef(paginaAtualExibida);
+  useEffect(() => {
+    paginaAtualExibidaRef.current = paginaAtualExibida;
+  }, [paginaAtualExibida]);
+
   useEffect(() => {
     async function carregarPdf() {
       if (!livro) return;
       const arquivo = new File(livro.caminhoArquivoPdf);
       const base64 = await arquivo.base64();
-      // Usa a cor de papel/filtragem do tema no momento em que o HTML
-      // é gerado — atualizações posteriores de tema são propagadas via
-      // `aplicarConfiguracaoLeitura` no efeito abaixo, não regerando o
-      // HTML inteiro (o que recarregaria o PDF).
       setHtml(
-        gerarHtmlLeitor(base64, paginaInicialRef.current, corPapel, filtroCanvas, filtroImagens, brilho)
+        gerarHtmlLeitor(
+          base64,
+          paginaInicialRef.current,
+          corPapel,
+          filtroCanvas,
+          filtroImagens,
+          brilho,
+          modoRolagem
+        )
       );
     }
     carregarPdf();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [livro?.caminhoArquivoPdf]);
 
-  // Reativo: qualquer mudança de tema (logo, de `corPapel`) ou brilho
-  // é empurrada pra dentro da WebView imediatamente, sem recarregar o
-  // PDF e sem precisar fechar/reabrir o painel.
   useEffect(() => {
     if (!webviewRef.current || !html) return;
     webviewRef.current.injectJavaScript(
@@ -467,6 +631,45 @@ export default function TelaLeitura() {
       )}, ${JSON.stringify(filtroCanvas)}, ${JSON.stringify(filtroImagens)}, ${brilho}); true;`
     );
   }, [corPapel, filtroCanvas, filtroImagens, brilho, html]);
+
+  useEffect(() => {
+    if (!webviewRef.current || !html) return;
+    webviewRef.current.injectJavaScript(
+      `window.definirModoRolagem && window.definirModoRolagem(${JSON.stringify(modoRolagem)}); true;`
+    );
+  }, [modoRolagem, html]);
+
+  // Leitura automática — modo "pular": avança de página a cada N
+  // segundos. Funciona nos dois modos de rolagem, porque usa a mesma
+  // `selecionarPagina` de sempre.
+  useEffect(() => {
+    if (!leituraAutomaticaAtiva || tipoLeituraAutomatica !== 'pular' || !livro || !html) return;
+    const intervalo = setInterval(() => {
+      const proxima = paginaAtualExibidaRef.current + 1;
+      if (proxima > livro.numeroPaginas) return;
+      selecionarPagina(proxima);
+    }, velocidadeLeituraAutomaticaSegundos * 1000);
+    return () => clearInterval(intervalo);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leituraAutomaticaAtiva, tipoLeituraAutomatica, velocidadeLeituraAutomaticaSegundos, livro?.numeroPaginas, html]);
+
+  // Leitura automática — modo "rolar": rolagem suave e contínua,
+  // controlada inteiramente dentro da WebView (via
+  // requestAnimationFrame, ver `iniciarRolagemAutomatica`). Só faz
+  // sentido no modo de rolagem 'continuo' — a própria função na
+  // WebView já se recusa a iniciar fora dele, mas evitamos até
+  // chamar caso o modo tenha mudado.
+  useEffect(() => {
+    if (!webviewRef.current || !html) return;
+    const deveRolar = leituraAutomaticaAtiva && tipoLeituraAutomatica === 'rolar' && modoRolagem === 'continuo';
+    if (deveRolar) {
+      webviewRef.current.injectJavaScript(
+        `window.iniciarRolagemAutomatica && window.iniciarRolagemAutomatica(${velocidadeRolagemAutomaticaPxSegundo}); true;`
+      );
+    } else {
+      webviewRef.current.injectJavaScript('window.pararRolagemAutomatica && window.pararRolagemAutomatica(); true;');
+    }
+  }, [leituraAutomaticaAtiva, tipoLeituraAutomatica, modoRolagem, velocidadeRolagemAutomaticaPxSegundo, html]);
 
   useEffect(() => {
     return () => {
@@ -504,6 +707,13 @@ export default function TelaLeitura() {
 
       if (dados.tipo === 'capitulos' && Array.isArray(dados.capitulos)) {
         setCapitulos(dados.capitulos);
+        return;
+      }
+
+      if (dados.tipo === 'rolagemAutomaticaFim') {
+        // Chegou ao fim do PDF rolando sozinho — desliga a leitura
+        // automática (senão ficaria "presa" tentando rolar mais).
+        useConfiguracaoLeituraStore.setState({ leituraAutomaticaAtiva: false });
         return;
       }
 
@@ -571,8 +781,6 @@ export default function TelaLeitura() {
   function iniciarArrastoSlider() {
     arrastandoSliderRef.current = true;
     if (timeoutSeguroSliderRef.current) clearTimeout(timeoutSeguroSliderRef.current);
-    // Rede de segurança: se por algum motivo a confirmação da WebView
-    // nunca chegar, libera de qualquer forma depois de um tempo maior.
     timeoutSeguroSliderRef.current = setTimeout(() => {
       arrastandoSliderRef.current = false;
     }, TIMEOUT_FALLBACK_DESBLOQUEIO_SLIDER_MS);
@@ -587,11 +795,6 @@ export default function TelaLeitura() {
   }
 
   return (
-    // O container nativo por trás da WebView usa `corPapelComBrilho`
-    // — assim, durante o carregamento inicial (antes do `html`
-    // existir) ou em qualquer frestinha de layout, o fundo já aparece
-    // com o mesmo nível de escurecimento da página, em vez de
-    // "acender" de repente quando o brilho está baixo.
     <View style={[styles.container, { backgroundColor: corPapelComBrilho }]}>
       {html ? (
         <WebView

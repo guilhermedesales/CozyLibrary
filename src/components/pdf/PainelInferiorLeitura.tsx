@@ -3,8 +3,8 @@ import { View, Text, Pressable, StyleSheet, Switch, ScrollView, useWindowDimensi
 import { Feather } from '@expo/vector-icons';
 import { useConfiguracaoLeituraStore } from '@/stores/useConfiguracaoLeituraStore';
 import { useCorPapelLeitura } from '@/hooks/useCorPapelLeitura';
-import { TEMAS_LEITURA } from '@/constants/temasLeitura';
-import { TemaLeitura, OrientacaoLeitura, ModoRolagemLeitura } from '@/types/leitura';
+import { TEMAS_LEITURA, OPCOES_VELOCIDADE_PULAR_PAGINA, OPCOES_VELOCIDADE_ROLAGEM } from '@/constants/temasLeitura';
+import { TemaLeitura, OrientacaoLeitura, ModoRolagemLeitura, TipoLeituraAutomatica } from '@/types/leitura';
 import { SliderBrilho } from './SliderBrilho';
 import { BarraProgressoPaginas } from './BarraProgressoPaginas';
 
@@ -36,8 +36,12 @@ const OPCOES_MODO_ROLAGEM: { chave: ModoRolagemLeitura; rotulo: string; icone: k
   { chave: 'paginado', rotulo: 'Por página', icone: 'arrow-right' },
 ];
 
-// Ordem de exibição dos temas na tela de Aparência (não precisa bater
-// com a ordem das chaves do objeto TEMAS_LEITURA).
+const OPCOES_TIPO_LEITURA_AUTOMATICA: { chave: TipoLeituraAutomatica; rotulo: string }[] = [
+  { chave: 'pular', rotulo: 'Pular página' },
+  { chave: 'rolar', rotulo: 'Rolar suave' },
+];
+
+// Ordem de exibição dos temas na tela de Aparência.
 const ORDEM_TEMAS: TemaLeitura[] = ['papel', 'algodao', 'claro', 'sepia', 'noturno', 'escuro'];
 
 export function PainelInferiorLeitura({
@@ -52,10 +56,6 @@ export function PainelInferiorLeitura({
   const { height: alturaTela, width: larguraTela } = useWindowDimensions();
   const paisagem = larguraTela > alturaTela;
 
-  // MESMA fonte de cor que a página do PDF. `corPapelComBrilho` já
-  // vem escurecida na mesma proporção que o overlay de brilho aplica
-  // dentro da WebView — sem isso, o painel ficava sempre na cor
-  // "cheia" enquanto a página escurecia com o slider de brilho.
   const { corPapelComBrilho, corTexto } = useCorPapelLeitura();
   const corTextoFraco = corTexto + 'A0';
 
@@ -64,11 +64,34 @@ export function PainelInferiorLeitura({
   const orientacao = useConfiguracaoLeituraStore((s) => s.orientacao);
   const modoRolagem = useConfiguracaoLeituraStore((s) => s.modoRolagem);
   const leituraAutomaticaAtiva = useConfiguracaoLeituraStore((s) => s.leituraAutomaticaAtiva);
+  const tipoLeituraAutomatica = useConfiguracaoLeituraStore((s) => s.tipoLeituraAutomatica);
+  const velocidadeLeituraAutomaticaSegundos = useConfiguracaoLeituraStore(
+    (s) => s.velocidadeLeituraAutomaticaSegundos
+  );
+  const velocidadeRolagemAutomaticaPxSegundo = useConfiguracaoLeituraStore(
+    (s) => s.velocidadeRolagemAutomaticaPxSegundo
+  );
   const definirTema = useConfiguracaoLeituraStore((s) => s.definirTema);
   const definirBrilho = useConfiguracaoLeituraStore((s) => s.definirBrilho);
   const definirOrientacao = useConfiguracaoLeituraStore((s) => s.definirOrientacao);
+  const definirModoRolagem = useConfiguracaoLeituraStore((s) => s.definirModoRolagem);
+  const alternarLeituraAutomatica = useConfiguracaoLeituraStore((s) => s.alternarLeituraAutomatica);
+  const definirTipoLeituraAutomatica = useConfiguracaoLeituraStore((s) => s.definirTipoLeituraAutomatica);
+  const definirVelocidadeLeituraAutomatica = useConfiguracaoLeituraStore(
+    (s) => s.definirVelocidadeLeituraAutomatica
+  );
+  const definirVelocidadeRolagemAutomatica = useConfiguracaoLeituraStore(
+    (s) => s.definirVelocidadeRolagemAutomatica
+  );
 
   const alturaMaximaExpandido = paisagem ? alturaTela * 0.55 : alturaTela * 0.62;
+
+  // "Rolar suave" só faz sentido no modo de rolagem contínuo — no
+  // paginado não existe scroll. Se o modo de rolagem estiver em
+  // 'paginado', tratamos como 'pular' pra fins de exibição/opções,
+  // mesmo que o valor salvo no store ainda seja 'rolar' de uma sessão
+  // anterior.
+  const tipoEfetivo = modoRolagem === 'continuo' ? tipoLeituraAutomatica : 'pular';
 
   function irParaPagina(pagina: number) {
     onSelecionarPagina(pagina);
@@ -224,43 +247,93 @@ export function PainelInferiorLeitura({
                   })}
                 </View>
 
-                <View style={styles.linhaRotuloComBadge}>
-                  <Text style={[styles.rotuloSecao, { color: corTextoFraco, marginBottom: 0 }]}>
-                    Modo de rolagem
-                  </Text>
-                  <View style={[styles.badgeEmBreve, { borderColor: corTextoFraco }]}>
-                    <Text style={[styles.textoBadgeEmBreve, { color: corTextoFraco }]}>Em breve</Text>
-                  </View>
-                </View>
-                <View style={[styles.linhaOpcoes, styles.blocoDesabilitado]}>
+                <Text style={[styles.rotuloSecao, { color: corTextoFraco }]}>Modo de rolagem</Text>
+                <View style={styles.linhaOpcoes}>
                   {OPCOES_MODO_ROLAGEM.map((opcao) => {
                     const ativo = modoRolagem === opcao.chave;
                     return (
-                      <View
+                      <Pressable
                         key={opcao.chave}
-                        style={[styles.opcao, { backgroundColor: ativo ? corTexto + '30' : corTexto + '10' }]}
+                        style={[styles.opcao, { backgroundColor: ativo ? corTexto : corTexto + '15' }]}
+                        onPress={() => definirModoRolagem(opcao.chave)}
                       >
-                        <Feather name={opcao.icone} size={15} color={corTextoFraco} />
-                        <Text style={[styles.textoOpcao, { color: corTextoFraco }]}>{opcao.rotulo}</Text>
-                      </View>
+                        <Feather name={opcao.icone} size={15} color={ativo ? corPapelComBrilho : corTexto} />
+                        <Text style={[styles.textoOpcao, { color: ativo ? corPapelComBrilho : corTexto }]}>
+                          {opcao.rotulo}
+                        </Text>
+                      </Pressable>
                     );
                   })}
                 </View>
+                {modoRolagem === 'paginado' && (
+                  <Text style={[styles.dicaModoPaginado, { color: corTextoFraco }]}>
+                    Toque na borda esquerda ou direita da página (ou arraste) pra virar.
+                  </Text>
+                )}
 
-                <View style={[styles.linhaLeituraAutomatica, styles.blocoDesabilitado]}>
+                <View style={styles.linhaLeituraAutomatica}>
                   <View style={{ flex: 1 }}>
-                    <View style={styles.linhaRotuloComBadge}>
-                      <Text style={[styles.rotuloOpcaoSimples, { color: corTexto }]}>Leitura automática</Text>
-                      <View style={[styles.badgeEmBreve, { borderColor: corTextoFraco }]}>
-                        <Text style={[styles.textoBadgeEmBreve, { color: corTextoFraco }]}>Em breve</Text>
-                      </View>
-                    </View>
+                    <Text style={[styles.rotuloOpcaoSimples, { color: corTexto }]}>Leitura automática</Text>
                     <Text style={[styles.descricaoOpcaoSimples, { color: corTextoFraco }]}>
-                      Avança ou rola as páginas sozinho, num ritmo ajustável
+                      Avança de página sozinho, num ritmo configurável
                     </Text>
                   </View>
-                  <Switch value={leituraAutomaticaAtiva} disabled trackColor={{ true: corTexto }} />
+                  <Switch
+                    value={leituraAutomaticaAtiva}
+                    onValueChange={alternarLeituraAutomatica}
+                    trackColor={{ true: corTexto }}
+                  />
                 </View>
+
+                {leituraAutomaticaAtiva && (
+                  <>
+                    {modoRolagem === 'continuo' && (
+                      <View style={styles.linhaOpcoes}>
+                        {OPCOES_TIPO_LEITURA_AUTOMATICA.map((opcao) => {
+                          const ativo = tipoEfetivo === opcao.chave;
+                          return (
+                            <Pressable
+                              key={opcao.chave}
+                              style={[styles.opcao, { backgroundColor: ativo ? corTexto : corTexto + '15' }]}
+                              onPress={() => definirTipoLeituraAutomatica(opcao.chave)}
+                            >
+                              <Text style={[styles.textoOpcao, { color: ativo ? corPapelComBrilho : corTexto }]}>
+                                {opcao.rotulo}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    )}
+
+                    <View style={styles.linhaOpcoes}>
+                      {(tipoEfetivo === 'rolar' ? OPCOES_VELOCIDADE_ROLAGEM : OPCOES_VELOCIDADE_PULAR_PAGINA).map(
+                        (opcao) => {
+                          const valorAtivo =
+                            tipoEfetivo === 'rolar'
+                              ? velocidadeRolagemAutomaticaPxSegundo
+                              : velocidadeLeituraAutomaticaSegundos;
+                          const ativo = valorAtivo === opcao.valor;
+                          return (
+                            <Pressable
+                              key={opcao.valor}
+                              style={[styles.opcao, { backgroundColor: ativo ? corTexto : corTexto + '15' }]}
+                              onPress={() =>
+                                tipoEfetivo === 'rolar'
+                                  ? definirVelocidadeRolagemAutomatica(opcao.valor)
+                                  : definirVelocidadeLeituraAutomatica(opcao.valor)
+                              }
+                            >
+                              <Text style={[styles.textoOpcao, { color: ativo ? corPapelComBrilho : corTexto }]}>
+                                {opcao.rotulo}
+                              </Text>
+                            </Pressable>
+                          );
+                        }
+                      )}
+                    </View>
+                  </>
+                )}
                 <View style={{ height: 20 }} />
               </>
             )}
@@ -359,27 +432,10 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '600',
   },
-  linhaRotuloComBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginTop: 6,
-  },
-  badgeEmBreve: {
-    borderWidth: 1,
-    borderRadius: 8,
-    paddingHorizontal: 6,
-    paddingVertical: 1,
-    marginBottom: 12,
-  },
-  textoBadgeEmBreve: {
-    fontSize: 9,
-    fontWeight: '700',
-  },
   linhaOpcoes: {
     flexDirection: 'row',
     gap: 8,
-    marginBottom: 20,
+    marginBottom: 16,
   },
   opcao: {
     flex: 1,
@@ -397,14 +453,18 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
   },
-  blocoDesabilitado: {
-    opacity: 0.75,
+  dicaModoPaginado: {
+    fontSize: 11,
+    marginTop: -8,
+    marginBottom: 20,
   },
   linhaLeituraAutomatica: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 12,
+    marginTop: 4,
+    marginBottom: 12,
   },
   rotuloOpcaoSimples: {
     fontSize: 14,

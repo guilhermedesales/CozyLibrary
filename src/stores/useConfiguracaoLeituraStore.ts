@@ -8,6 +8,9 @@ interface ConfiguracaoLeituraState extends ConfiguracaoLeitura {
   definirOrientacao: (orientacao: ConfiguracaoLeitura['orientacao']) => void;
   definirModoRolagem: (modo: ConfiguracaoLeitura['modoRolagem']) => void;
   alternarLeituraAutomatica: () => void;
+  definirTipoLeituraAutomatica: (tipo: ConfiguracaoLeitura['tipoLeituraAutomatica']) => void;
+  definirVelocidadeLeituraAutomatica: (segundos: number) => void;
+  definirVelocidadeRolagemAutomatica: (pxPorSegundo: number) => void;
 }
 
 export const useConfiguracaoLeituraStore = create<ConfiguracaoLeituraState>((set) => ({
@@ -19,4 +22,9 @@ export const useConfiguracaoLeituraStore = create<ConfiguracaoLeituraState>((set
   definirModoRolagem: (modoRolagem) => set({ modoRolagem }),
   alternarLeituraAutomatica: () =>
     set((state) => ({ leituraAutomaticaAtiva: !state.leituraAutomaticaAtiva })),
+  definirTipoLeituraAutomatica: (tipoLeituraAutomatica) => set({ tipoLeituraAutomatica }),
+  definirVelocidadeLeituraAutomatica: (velocidadeLeituraAutomaticaSegundos) =>
+    set({ velocidadeLeituraAutomaticaSegundos }),
+  definirVelocidadeRolagemAutomatica: (velocidadeRolagemAutomaticaPxSegundo) =>
+    set({ velocidadeRolagemAutomaticaPxSegundo }),
 }));
