@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { View, Text, Pressable, StyleSheet } from 'react-native';
-import { Feather } from '@expo/vector-icons';
+import { Feather, Ionicons } from '@expo/vector-icons';
 import { Livro } from '@/types/livro';
 import { useBibliotecaStore } from '@/stores/useBibliotecaStore';
 import { ModalEdicaoInfoLivro } from './ModalEdicaoInfoLivro';
@@ -15,7 +15,7 @@ interface PainelAcaoLivroProps {
 // Espaço reservado embaixo pra navbar em pílula que ainda vai ser
 // adicionada — o painel de ações termina antes desse ponto, não gruda
 // no rodapé da tela.
-const ESPACO_RESERVADO_NAVBAR = 78;
+const ESPACO_RESERVADO_NAVBAR = 100;
 
 function clamp(valor: number, min: number, max: number) {
   return Math.min(Math.max(valor, min), max);
@@ -72,11 +72,10 @@ export function PainelAcaoLivro({ livro, onLer, onGuardar, onEditarLombada }: Pa
             </View>
 
             <Pressable onPress={alternarFavorito} hitSlop={10} style={styles.botaoFavorito}>
-              <Feather
-                name="heart"
-                size={19}
+              <Ionicons
+                name={livro.favorito ? 'heart' : 'heart-outline'}
+                size={20}
                 color={livro.favorito ? '#C9576A' : 'rgba(239,230,216,0.5)'}
-                style={livro.favorito ? styles.iconeFavoritoPreenchido : undefined}
               />
             </Pressable>
           </View>
