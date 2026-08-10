@@ -38,12 +38,12 @@ export function Estante({ rotacaoLivroY, rotacaoLivroX }: EstanteProps) {
   return (
     <>
       <group position={[0, 0, OFFSET_Z_ESTANTE]}>
-        <mesh position={[0, 1, 0]} castShadow receiveShadow>
+        <mesh position={[0, 1, 0]} >
           <boxGeometry args={[2, 2, 0.4]} />
           <meshStandardMaterial color="#5C3A1E" flatShading />
         </mesh>
 
-        <mesh position={[0, 0.75, 0.05]} castShadow>
+        <mesh position={[0, 0.75, 0.05]} >
           <boxGeometry args={[1.85, 0.05, 0.35]} />
           <meshStandardMaterial color="#3E2612" flatShading />
         </mesh>

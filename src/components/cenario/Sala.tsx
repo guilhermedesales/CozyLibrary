@@ -10,7 +10,7 @@ export function Sala() {
       <mesh
         rotation={[-Math.PI / 2, 0, 0]}
         position={[0, 0, 0]}
-        receiveShadow
+        
       >
         <planeGeometry args={[largura, profundidade]} />
         <meshStandardMaterial color="#6B4A32" flatShading />
@@ -20,14 +20,14 @@ export function Sala() {
       <mesh
         rotation={[Math.PI / 2, 0, 0]}
         position={[0, altura, 0]}
-        receiveShadow
+        
       >
         <planeGeometry args={[largura, profundidade]} />
         <meshStandardMaterial color="#3A2A1E" flatShading />
       </mesh>
 
       {/* Parede de fundo */}
-      <mesh position={[0, altura / 2, -profundidade / 2]} receiveShadow>
+      <mesh position={[0, altura / 2, -profundidade / 2]} >
         <planeGeometry args={[largura, altura]} />
         <meshStandardMaterial color="#4A3428" flatShading />
       </mesh>
@@ -36,7 +36,7 @@ export function Sala() {
       <mesh
         rotation={[0, Math.PI / 2, 0]}
         position={[-largura / 2, altura / 2, 0]}
-        receiveShadow
+        
       >
         <planeGeometry args={[profundidade, altura]} />
         <meshStandardMaterial color="#43301F" flatShading />
@@ -46,7 +46,7 @@ export function Sala() {
       <mesh
         rotation={[0, -Math.PI / 2, 0]}
         position={[largura / 2, altura / 2, 0]}
-        receiveShadow
+        
       >
         <planeGeometry args={[profundidade, altura]} />
         <meshStandardMaterial color="#43301F" flatShading />

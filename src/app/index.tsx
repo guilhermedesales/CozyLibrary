@@ -69,7 +69,7 @@ export default function TelaInicial() {
   return (
     <GestureDetector gesture={gestoComposto}>
       <View style={styles.container}>
-        <Canvas shadows camera={{ fov: 60 }} style={styles.canvas}>
+        <Canvas camera={{ fov: 60 }} style={styles.canvas}>
           <ambientLight intensity={1.4} color="#FFE8C2" />
           <pointLight position={[0, 3, 0]} intensity={1.2} color="#FFD9A0" />
           <pointLight position={[-1.5, 1.5, 1]} intensity={0.6} color="#FFF3DD" />

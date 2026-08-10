@@ -68,9 +68,6 @@ export function Janela() {
         position={[1.5, 0, 0]}
         intensity={2.5}
         color="#FFD9A0"
-        castShadow
-        shadow-mapSize-width={1024}
-        shadow-mapSize-height={1024}
       />
     </group>
   );
