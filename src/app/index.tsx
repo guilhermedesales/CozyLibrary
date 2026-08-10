@@ -13,6 +13,7 @@ import { useControleCamera } from '@/hooks/useControleCamera';
 import { useImportarPdf } from '@/hooks/useImportarPdf';
 import { ProcessadorPdf } from '@/components/pdf/ProcessadorPdf';
 import { useBibliotecaStore } from '@/stores/useBibliotecaStore';
+import { NavbarPilula } from '@/components/navegacao/NavbarPilula';
 
 export default function TelaInicial() {
   const router = useRouter();
@@ -111,6 +112,8 @@ export default function TelaInicial() {
             onErro={cancelarImportacao}
           />
         )}
+
+        <NavbarPilula />
       </View>
     </GestureDetector>
   );
@@ -126,7 +129,7 @@ const styles = StyleSheet.create({
   },
   botaoAdicionar: {
     position: 'absolute',
-    bottom: 40,
+    top: 54,
     alignSelf: 'center',
     backgroundColor: 'rgba(0,0,0,0.7)',
     paddingHorizontal: 20,
