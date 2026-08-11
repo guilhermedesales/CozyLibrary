@@ -1,15 +1,8 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { View, StyleSheet, Pressable, Text, ActivityIndicator } from 'react-native';
-import { Canvas } from '@react-three/fiber/native';
-import { GestureDetector } from 'react-native-gesture-handler';
 import { useRouter } from 'expo-router';
-import { Sala } from '@/components/cenario/Sala';
-import { Estante } from '@/components/cenario/Estante';
-import { Janela } from '@/components/cenario/Janela';
-import { CameraControlada } from '@/components/cenario/CameraControlada';
-import { DetectorToque } from '@/components/cenario/DetectorToque';
+import { CenaWebGL } from '@/components/cenario/cenaWebGL';
 import { PainelAcaoLivro } from '@/components/livro/PainelAcaoLivro';
-import { useControleCamera } from '@/hooks/useControleCamera';
 import { useImportarPdf } from '@/hooks/useImportarPdf';
 import { ProcessadorPdf } from '@/components/pdf/ProcessadorPdf';
 import { useBibliotecaStore } from '@/stores/useBibliotecaStore';
@@ -17,28 +10,18 @@ import { NavbarPilula } from '@/components/navegacao/NavbarPilula';
 
 export default function TelaInicial() {
   const router = useRouter();
-  const {
-    yaw,
-    pitch,
-    gestoComposto,
-    toque,
-    rotacaoLivroY,
-    rotacaoLivroX,
-    definirModoRotacaoLivro,
-  } = useControleCamera();
-
-  const livroSelecionadoId = useBibliotecaStore((state) => state.livroSelecionadoId);
   const todosLivros = useBibliotecaStore((state) => state.livros);
-  const selecionarLivro = useBibliotecaStore((state) => state.selecionarLivro);
+  const [livroSelecionadoId, setLivroSelecionadoId] = useState<string | null>(null);
+
+  const livrosEstantePrincipal = useMemo(
+    () => todosLivros.filter((l) => l.estanteId === 'estante-principal'),
+    [todosLivros]
+  );
 
   const livroSelecionado = useMemo(
     () => todosLivros.find((l) => l.id === livroSelecionadoId) ?? null,
     [todosLivros, livroSelecionadoId]
   );
-
-  useEffect(() => {
-    definirModoRotacaoLivro(!!livroSelecionado);
-  }, [livroSelecionado]);
 
   const {
     processando,
@@ -48,17 +31,13 @@ export default function TelaInicial() {
     cancelarImportacao,
   } = useImportarPdf();
 
-  function tratarLivroTocado(livroId: string) {
-    selecionarLivro(livroId);
-  }
-
   function tratarLer() {
     if (!livroSelecionado) return;
     router.push(`/leitura/${livroSelecionado.id}`);
   }
 
   function tratarGuardar() {
-    selecionarLivro(null);
+    setLivroSelecionadoId(null);
   }
 
   function tratarEditarLombada() {
@@ -67,55 +46,39 @@ export default function TelaInicial() {
   }
 
   return (
-    <GestureDetector gesture={gestoComposto}>
-      <View style={styles.container}>
-        <Canvas camera={{ fov: 60 }} style={styles.canvas}>
-          <ambientLight intensity={1.4} color="#FFE8C2" />
-          <pointLight position={[0, 3, 0]} intensity={1.2} color="#FFD9A0" />
-          <pointLight position={[-1.5, 1.5, 1]} intensity={0.6} color="#FFF3DD" />
+    <View style={styles.container}>
+      <CenaWebGL livros={livrosEstantePrincipal} onLivroSelecionado={setLivroSelecionadoId} />
 
-          <Sala />
-          <Estante rotacaoLivroY={rotacaoLivroY} rotacaoLivroX={rotacaoLivroX} />
-          <Janela />
-          <CameraControlada yaw={yaw} pitch={pitch} />
-          <DetectorToque toque={toque} onLivroTocado={tratarLivroTocado} />
-        </Canvas>
+      {!livroSelecionado && (
+        <Pressable style={styles.botaoAdicionar} onPress={selecionarArquivo} disabled={processando}>
+          {processando ? (
+            <ActivityIndicator color="#fff" />
+          ) : (
+            <Text style={styles.textoBotao}>+ Adicionar Livro</Text>
+          )}
+        </Pressable>
+      )}
 
-        {!livroSelecionado && (
-          <Pressable
-            style={styles.botaoAdicionar}
-            onPress={selecionarArquivo}
-            disabled={processando}
-          >
-            {processando ? (
-              <ActivityIndicator color="#fff" />
-            ) : (
-              <Text style={styles.textoBotao}>+ Adicionar Livro</Text>
-            )}
-          </Pressable>
-        )}
+      {livroSelecionado && (
+        <PainelAcaoLivro
+          livro={livroSelecionado}
+          onLer={tratarLer}
+          onGuardar={tratarGuardar}
+          onEditarLombada={tratarEditarLombada}
+        />
+      )}
 
-        {livroSelecionado && (
-          <PainelAcaoLivro
-            livro={livroSelecionado}
-            onLer={tratarLer}
-            onGuardar={tratarGuardar}
-            onEditarLombada={tratarEditarLombada}
-          />
-        )}
+      {arquivoPendente && (
+        <ProcessadorPdf
+          caminhoArquivo={arquivoPendente.caminho}
+          titulo={arquivoPendente.titulo}
+          onConcluido={finalizarImportacao}
+          onErro={cancelarImportacao}
+        />
+      )}
 
-        {arquivoPendente && (
-          <ProcessadorPdf
-            caminhoArquivo={arquivoPendente.caminho}
-            titulo={arquivoPendente.titulo}
-            onConcluido={finalizarImportacao}
-            onErro={cancelarImportacao}
-          />
-        )}
-
-        <NavbarPilula />
-      </View>
-    </GestureDetector>
+      <NavbarPilula />
+    </View>
   );
 }
 
@@ -123,9 +86,6 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: '#1a1310',
-  },
-  canvas: {
-    flex: 1,
   },
   botaoAdicionar: {
     position: 'absolute',
@@ -135,6 +95,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingVertical: 12,
     borderRadius: 24,
+    zIndex: 10,
   },
   textoBotao: {
     color: '#EFE6D8',
