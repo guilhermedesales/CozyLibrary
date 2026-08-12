@@ -24,10 +24,10 @@ futuro, mas o MVP atual é 100% local, sem backend.
 
 ## ⚠️ DECISÃO ARQUITETURAL CRÍTICA: motor 3D via WebView, não expo-gl
 
-**O cenário 3D inteiro foi migrado de `@react-three/fiber/native` (expo-gl)
-para Three.js puro rodando dentro de uma `WebView`.** Isso não é opcional
-nem um detalhe de implementação — é a correção de um problema sério de
-performance que afetou o projeto desde o início.
+**O cenário 3D inteiro roda como Three.js puro dentro de uma `WebView`**,
+não `@react-three/fiber`/`expo-gl`. Isso não é opcional nem um detalhe de
+implementação — é a correção de um problema sério de performance que afetou
+o projeto desde o início.
 
 **Histórico do problema:** desde as primeiras versões do cenário (só sala +
 estante, sem livros), a câmera e qualquer interação 3D travavam/reagiam
@@ -37,82 +37,146 @@ compilado de verdade apresentou exatamente o mesmo travamento. A causa raiz
 real: `expo-gl` (usado por baixo do `@react-three/fiber/native`) implementa
 uma ponte JS↔nativo onde cada comando de desenho (draw call) atravessa essa
 ponte — isso tem overhead alto e **fixo por frame**, independente da
-complexidade da cena. Mesmo uma cena mínima (sala + estante, sem sombra,
-poucos objetos) já era lenta o suficiente pra "lagar" visivelmente.
+complexidade da cena.
 
-**Teste que confirmou a causa:** um projeto Expo isolado
-(`TesteWebGL`) rodando Three.js puro (via CDN) dentro de uma `WebView`
-comum, desenhando 40 cubos girando com sombra, chegou a 120 FPS no monitor
-de performance do Expo — fluidez completamente diferente do `expo-gl`.
-Isso confirmou que o gargalo era a tecnologia de renderização (`expo-gl`),
-não a cena em si. A migração pra WebView resolveu o problema por completo
-no app principal.
+**Teste que confirmou a causa:** Three.js puro (via CDN) dentro de uma
+`WebView` comum chegou a 120 FPS numa cena de teste — a migração pra
+WebView resolveu o problema por completo.
 
 **Por que isso funciona:** o `WebView` tem seu próprio contexto WebGL
 acelerado por hardware, gerenciado pelo motor de navegador nativo do
-sistema (Chrome no Android, Safari no iOS) — sem a ponte JS↔nativo que o
-`expo-gl` precisa. É a mesma técnica que o projeto já usava com sucesso
-para o PDF.js (ver seção de leitura de PDF abaixo).
+sistema — sem a ponte JS↔nativo que o `expo-gl` precisa. Mesma técnica já
+usada com sucesso para o PDF.js.
 
 **Implicações práticas para qualquer trabalho futuro no cenário 3D:**
 - Nenhum código novo do cenário deve usar `@react-three/fiber`,
   `@react-three/drei`, `expo-gl`, ou o pacote npm `three` diretamente no
   lado React Native. Essas dependências foram removidas do projeto.
 - Toda a lógica 3D (sala, estante, livros, câmera, luzes, raycasting de
-  toque) vive dentro de uma string de HTML/JS em
-  `src/components/cenario/CenaWebGL.tsx`, executada numa `WebView`, com
-  Three.js carregado via CDN (`cdnjs.cloudflare.com`, r128).
-- Comunicação RN ↔ cena 3D segue o mesmo padrão já usado no processamento
-  de PDF: `injectJavaScript` (RN → WebView) e `postMessage`/`onMessage`
-  (WebView → RN), com JSON serializado.
-- Dados de livros (cor, espessura, altura, caminho da capa) são
-  serializados e enviados via `window.atualizarLivros(json)`.
+  toque, animações de seleção/abertura/fechamento) vive em **strings de JS
+  separadas por responsabilidade**, concatenadas e injetadas numa única
+  `WebView`. Ver estrutura de arquivos abaixo.
+- Comunicação RN ↔ cena 3D: `injectJavaScript` (RN → WebView) e
+  `postMessage`/`onMessage` (WebView → RN), com JSON serializado.
+- Dados de livros (cor, espessura, altura, capa/lombada) são serializados
+  e enviados via `window.atualizarLivros(json)`.
 - Seleção de livro por toque usa `THREE.Raycaster` dentro do próprio JS da
-  WebView (não precisa mais de raycasting manual do lado React Native).
-- Arrastar controla câmera OU rotação do livro selecionado (mesma lógica
-  de antes, portada para JS puro): sensibilidade, limites de yaw/pitch,
-  distinção entre tap e arrasto por deslocamento mínimo.
+  WebView.
 
 **Arquivos removidos nessa migração** (não devem ser recriados nesse
 padrão): `Sala.tsx`, `Estante.tsx`, `Janela.tsx`, `LivroInteragivel.tsx`,
-`CameraControlada.tsx`, `DetectorToque.tsx` (antigos, baseados em R3F),
-`useControleCamera.ts`, `texturaRelevo.ts`, `texturaPapel.ts` (efeitos
-visuais de relevo/papel gerados via `DataTexture` do Three.js — adiados,
-ver pendências abaixo). Dependências desinstaláveis do `package.json`:
+`CameraControlada.tsx`, `DetectorToque.tsx`, `useControleCamera.ts`,
+`useCapaTextura.ts`, `texturaRelevo.ts`, `texturaPapel.ts` (todos
+baseados em R3F/`three` importado no lado RN — removidos definitivamente
+numa limpeza posterior, pois seguiam causando erros de tipo depois que o
+pacote `three` foi desinstalado). Dependências desinstaladas:
 `@react-three/fiber`, `@react-three/drei`, `expo-gl`, `three`,
 `@types/three`.
+
+## ⚠️ Estrutura do cenário 3D (`CenaWebGL`)
+
+O cenário foi dividido em múltiplos arquivos de script (cada um é uma
+string JS pura, sem imports entre si — dependem de ordem de concatenação,
+não de módulos) para não repetir o problema de um único arquivo gigante
+tratando responsabilidades demais:
+
+src/components/cenario/
+CenaWebGL.tsx → componente React (fino, forwardRef): recebe
+livros, seleção controlada
+(livroSelecionadoId) e expõe via ref os
+métodos iniciarAberturaLivro() e
+iniciarFechamentoLivro()
+webgl/
+scriptCena.ts → scene/camera/renderer, luzes, sala, janela,
+estante (geometria estática)
+scriptTexturas.ts → geradores de textura via canvas 2D (papel
+das páginas, relevo amassado da capa)
+scriptLivros.ts → construção dos meshes de cada livro
+(lombada/capas/papel + grupo de
+"dobradiça" da capa + páginas simuladas
+pra animação de abertura/fechamento) e
+window.atualizarLivros /
+window.selecionarLivro
+scriptTransicao.ts → window.iniciarAnimacaoAbertura e
+window.iniciarAnimacaoFechamento: animam
+a capa (grupoAbertura) e um pequeno leque
+de páginas girando em torno da dobradiça,
+cada uma com atraso/ângulo próprio;
+postMessage 'aberturaConcluida' /
+'fechamentoConcluido' ao terminar
+scriptInteracao.ts → loop de animação, câmera/rotação do livro
+selecionado (incluindo oscilação idle
+quando não está sendo arrastado, e uma
+transição com tempo real + easing —
+não lerp de fator fixo — ao pegar/guardar
+o livro), raycasting de toque, listeners
+de gesto
+gerarHtmlCena.ts → monta o HTML final concatenando os scripts
+acima na ordem certa de dependência
+
+**Ordem de concatenação importa**: cena (base) → texturas (função pura) →
+livros (usa cena + texturas) → transição (usa livros) → interação (usa
+cena + livros + transição, e é quem dispara `requestAnimationFrame` e o
+`postMessage({tipo:'pronto'})` no fim).
+
+**`CenaWebGL` é controlado por seleção**: recebe `livroSelecionadoId` como
+prop (não só um callback `onLivroSelecionado`) e sincroniza com
+`window.selecionarLivro` sempre que a prop mudar — isso é o que faz o
+botão "Guardar" do `PainelAcaoLivro` (que só mexe em state React)
+realmente devolver o livro pra prateleira na cena 3D. **Não voltar** a um
+modelo onde a seleção só existe do lado da WebView.
+
+**`window.selecionarLivro` também faz um reset defensivo**: toda vez que é
+chamado (seleção OU deseleção), zera `grupoAbertura.rotation.y` e a
+rotação/visibilidade de todas as páginas simuladas, pra QUALQUER livro. Isso
+existe especificamente pra nunca deixar uma capa "travada aberta" visível —
+ver bug corrigido na seção de Progresso.
+
+**`CenaWebGL` expõe um handle via `forwardRef`/`useImperativeHandle`**:
+`iniciarAberturaLivro()` e `iniciarFechamentoLivro()` — injetam
+`window.iniciarAnimacaoAbertura()`/`window.iniciarAnimacaoFechamento()` na
+WebView, e as props `onAberturaConcluida`/`onFechamentoConcluido` são
+chamadas quando a WebView confirma que a animação correspondente terminou
+(mensagens `{tipo:'aberturaConcluida'}` / `{tipo:'fechamentoConcluido'}`).
+Usado pela tela inicial (`src/app/index.tsx`) para:
+- **Ao entrar na leitura** ("Ler Agora"): tocar a animação de abrir +
+  fade nativo, só navegando para `/leitura/[id]` depois que a WebView
+  confirma que a abertura terminou.
+- **Ao voltar da leitura**: via `useFocusEffect` (de
+  `@react-navigation/native`), detecta quando a tela recupera o foco e,
+  se uma flag (`precisaFecharAoRetomarFocoRef`) indicar que a saída foi
+  por causa da leitura, dispara a animação de fechar + fade nativo
+  ANTES de revelar o cenário — nunca deixa a cena reaparecer com a capa
+  ainda aberta.
 
 ## Stack técnica
 
 - React Native + Expo SDK 55 + TypeScript
 - Expo Router (navegação por arquivos, pasta raiz: `src/app`) — construído
-  sobre React Navigation por baixo (usamos `useNavigation()` do
-  `@react-navigation/native` diretamente quando precisamos de APIs que o
-  Expo Router não expõe, como o evento `beforeRemove`).
+  sobre React Navigation por baixo. Usamos `useNavigation()` e
+  `useFocusEffect()` de `@react-navigation/native` diretamente quando
+  precisamos de APIs que o Expo Router não expõe (`beforeRemove`, detectar
+  volta de foco pra sincronizar animações da WebView).
 - Zustand (estado global)
-- React Native Reanimated + Gesture Handler (animações e gestos — usado
-  fora do cenário 3D agora, já que o cenário passou a gerenciar seus
-  próprios gestos de toque dentro da WebView)
+- React Native Reanimated + Gesture Handler (animações e gestos fora do
+  cenário 3D — sliders custom, etc. O cenário 3D gerencia seus próprios
+  gestos de toque e animações dentro do JS da WebView)
 - **Three.js puro (via CDN) dentro de `react-native-webview`** para todo o
-  cenário 3D — ver seção crítica acima. NÃO usar `@react-three/fiber`.
+  cenário 3D — ver seções acima. NÃO usar `@react-three/fiber`/`expo-gl`/
+  o pacote npm `three` no lado React Native.
 - expo-file-system (armazenamento local de PDFs e capas)
 - expo-document-picker (importação de arquivos)
-- react-native-webview + PDF.js (processamento e leitura de PDF —
-  escolhido especificamente por ser 100% compatível com Expo Go, sem
-  exigir Dev Build, já que bibliotecas nativas como react-native-pdf
-  não funcionam no Expo Go). Mesma técnica agora usada também pro 3D.
-- @expo/vector-icons (ícones — já vem com o Expo, sem instalação extra;
-  usando o set `Feather`)
+- react-native-webview + PDF.js (processamento e leitura de PDF, e agora
+  também todo o cenário 3D — escolhido por ser 100% compatível com Expo
+  Go, sem exigir Dev Build).
+- @expo/vector-icons (ícones, set `Feather`)
 
 **Decisão importante:** o projeto roda inteiramente no **Expo Go** por
 escolha do desenvolvedor (não tem emulador local, prefere não gerar Dev
 Build por enquanto), embora builds via EAS já tenham sido gerados para
-teste (foi um desses builds que ajudou a diagnosticar o problema de
-performance do `expo-gl`, provando que não era exclusivo do Expo Go).
-Continua valendo: evitar qualquer biblioteca com código nativo customizado
-que exija `expo prebuild`/Dev Build. Sempre que uma feature precisar de
-algo nativo, buscar alternativa via WebView/JS puro primeiro — essa
-filosofia se provou ainda mais importante depois do episódio do `expo-gl`.
+teste. Continua valendo: evitar qualquer biblioteca com código nativo
+customizado que exija `expo prebuild`/Dev Build. Sempre que uma feature
+precisar de algo nativo, buscar alternativa via WebView/JS puro primeiro.
 
 ## Convenções de código
 
@@ -124,7 +188,8 @@ filosofia se provou ainda mais importante depois do episódio do `expo-gl`.
 src/
 app/ → rotas (Expo Router)
 components/ → componentes React, organizados por domínio
-cenario/ → cenário 3D (agora: CenaWebGL.tsx, WebView + Three.js puro)
+cenario/ → cenário 3D (CenaWebGL.tsx + subpasta webgl/ com os
+scripts por responsabilidade — ver seção acima)
 livro/ → componentes de UI relacionados ao livro (painel, editor de lombada)
 pdf/ → processamento/leitura de PDF via WebView
 navegacao/ → navbar em pílula
@@ -140,93 +205,124 @@ utils/ → funções utilitárias puras
 ## Armadilhas já resolvidas (não repetir)
 
 1. **Zustand + React 19**: nunca retornar `.filter()`/`.map()`/objeto criado
-   na hora dentro de um seletor (`useStore(state => state.x.filter(...))`).
-   Isso quebra `useSyncExternalStore` e causa loop infinito. Sempre
-   selecionar o dado bruto e derivar com `useMemo` no componente.
+   na hora dentro de um seletor. Sempre selecionar o dado bruto e derivar
+   com `useMemo` no componente.
 
-2. ~~Gestos + Canvas 3D (R3F)~~ — **obsoleto**, não se aplica mais depois
-   da migração pra WebView. O cenário agora trata seus próprios gestos de
-   toque dentro do JS da WebView (`touchstart`/`touchmove`/`touchend`).
+2-3. ~~Gestos + Canvas 3D (R3F)~~ / ~~`Gesture.Pan()` não detecta toque
+   parado~~ — obsoletos, não se aplicam mais depois da migração pra
+   WebView.
 
-3. ~~`Gesture.Pan()` não detecta toque parado~~ — obsoleto pelo mesmo
-   motivo do item 2 (ver `CenaWebGL.tsx`: distingue tap de arrasto medindo
-   deslocamento acumulado em pixels, `LIMIAR_TAP_PX`).
-
-4. **`expo-file-system` (API nova, SDK 54+)**: não usa mais
-   `FileSystem.documentDirectory`/`EncodingType`. Agora é orientado a
-   objetos: `new Directory(Paths.document, 'nome')`, `new File(...)`,
-   métodos `.copy()`, `.write()`, `.base64()` — todos assíncronos.
+4. **`expo-file-system` (API nova, SDK 54+)**: orientado a objetos —
+   `new Directory(...)`, `new File(...)`, `.copy()`, `.write()`,
+   `.base64()`, todos assíncronos.
 
 5. **PDF.js/Three.js via CDN**: usar `cdnjs.cloudflare.com`, não
-   `mozilla.github.io` (instável como CDN direto). Sempre confirmar que o
-   script carregou antes de enviar dados para processar.
+   `mozilla.github.io`. Sempre confirmar que o script carregou antes de
+   enviar dados para processar.
 
-6. **Peer dependency conflicts (npm)**: o projeto tem um `.npmrc` com
-   `legacy-peer-deps=true` para evitar erros de ERESOLVE entre
-   dependências internas do `expo-router` (Radix UI) e React 19.
+6. **Peer dependency conflicts (npm)**: `.npmrc` com
+   `legacy-peer-deps=true`.
 
 7. ~~Sensibilidade/performance de gestos com Reanimated~~ — obsoleto para
-   o cenário 3D (gestos agora são JS puro na WebView). Ainda vale para
-   qualquer gesto React Native fora do cenário (ex: sliders custom).
+   o cenário 3D. Ainda vale para gestos React Native fora do cenário.
 
-8. **Campos novos em objetos salvos no Zustand**: como não há
-   persistência em disco ainda (tudo é estado em memória, perdido ao
-   reiniciar o app), não existe migração real de dados — mas ao adicionar
-   campos novos a tipos existentes (`Livro`, `CamadaTexto` etc.), sempre
-   tratar como opcionais ou normalizar com fallback (`??`) no ponto de
-   leitura, para não quebrar o TypeScript nem o app.
+8. **Campos novos em objetos salvos no Zustand**: sem persistência em
+   disco ainda, tratar campos novos como opcionais com fallback (`??`) no
+   ponto de leitura.
 
-9. **WebView: fechar a tela NÃO espera mensagens pendentes.** Se o RN
-   desmonta a `WebView` (ex: `router.back()`), o JS dela morre na hora —
-   qualquer `postMessage` que ainda não tenha sido processado é perdido.
-   Nunca assumir que "vai dar tempo" com um `setTimeout` fixo antes de
-   navegar; sempre esperar a confirmação real da mensagem antes de
-   desmontar (ver solução completa no item 11 abaixo).
+9. **WebView: fechar a tela NÃO espera mensagens pendentes.** Sempre
+   esperar a confirmação real da mensagem antes de desmontar.
 
-10. **`BackHandler` do RN só cobre o botão físico/gesto de voltar do
-    Android.** Ele NÃO cobre o gesto de swipe-back (iOS e Android com
-    navegação por gestos) nem outras formas de sair da tela. Para
-    interceptar **qualquer** forma de sair de uma tela (botão customizado,
-    físico, swipe, navegação programática), usar o evento `beforeRemove`
-    do React Navigation (`useNavigation().addListener('beforeRemove', ...)`),
-    com `evento.preventDefault()` para segurar a saída e
-    `navigation.dispatch(evento.data.action)` para completá-la depois.
+10. **`BackHandler` do RN só cobre botão físico/gesto de voltar do
+    Android.** Usar `beforeRemove` do React Navigation para interceptar
+    qualquer forma de sair de uma tela.
 
 11. **Renderizar um PDF inteiro em alta resolução de uma vez trava a
-    WebView.** Nunca fazer um loop síncrono chamando `pagina.render()`
-    para todas as páginas de um PDF antes de liberar a tela. Padrão
-    correto (implementado em `TelaLeitura`): placeholders com dimensões
-    calculadas primeiro, renderização real sob demanda via
-    `IntersectionObserver` (`rootMargin` generoso, tipo `150%`).
+    WebView.** Renderização sob demanda via `IntersectionObserver`.
 
-12. **Canvas borrado em telas retina/high-DPI.** Sempre renderizar o
-    canvas na resolução física real (`escalaCss * devicePixelRatio`,
-    com um teto tipo 2.5 para não pesar demais) e depois exibir no
-    tamanho visual correto via `canvas.style.width/height` em CSS.
+12. **Canvas borrado em telas retina/high-DPI.** Renderizar na resolução
+    física real (`escalaCss * devicePixelRatio`, teto ~2.5).
 
-13. **`expo-gl` (`@react-three/fiber/native`) tem overhead fixo alto por
-    frame, independente da complexidade da cena — não é limitação do
-    Expo Go, persiste em builds de produção (APK/EAS).** Não usar
-    `expo-gl`/`@react-three/fiber/native` para nada no projeto. Qualquer
-    necessidade de 3D deve usar Three.js puro dentro de uma `WebView`
-    (ver decisão arquitetural crítica no topo deste arquivo). Se em algum
-    momento futuro for cogitado usar R3F/expo-gl de novo (ex: sugestão de
-    outra IA, tutorial desatualizado), **não fazer** — o problema já foi
-    diagnosticado e resolvido definitivamente por essa migração.
+13. **`expo-gl`/`@react-three/fiber/native` tem overhead fixo alto por
+    frame, independente da complexidade da cena — persiste em builds de
+    produção.** Não usar de novo, mesmo que sugerido por outra IA/tutorial.
+
+14. **Seleção de livro precisa ser controlada de fora da WebView.** Se um
+    botão nativo (ex: "Guardar") só muda `state` do React sem avisar a
+    WebView via `injectJavaScript(window.selecionarLivro(...))`, a cena 3D
+    nunca sabe que o livro foi deselecionado. `CenaWebGL` resolve isso
+    recebendo `livroSelecionadoId` como prop controlada.
+
+15. **Ângulo inicial de câmera calculado "de cabeça" facilmente sai com o
+    sinal do yaw invertido.** Ao mirar a câmera num alvo manualmente (sem
+    `lookAt`, porque a rotação é controlada por yaw/pitch pra permitir
+    arrasto livre), vale a pena conferir numericamente o sinal em vez de
+    estimar — `ROTACAO_BASE.yaw` já esteve com o sinal trocado, fazendo a
+    câmera iniciar de costas pra estante (corrigido: `-0.349`, não
+    `0.349`).
+
+16. **Animação "de mão única" sem estado reverso trava visualmente.**
+    A primeira versão da animação de abrir a capa (dobradiça) não tinha
+    NENHUMA lógica de fechamento — ao sair da tela de leitura rápido
+    (antes ou sem disparar qualquer reset), a capa ficava travada no
+    ângulo aberto na próxima vez que o cenário aparecia. Toda animação
+    "de ida" que muda um estado visual persistente (rotação, visibilidade)
+    precisa de uma "de volta" simétrica disparada em algum ponto
+    determinístico do ciclo de vida — aqui, isso é o
+    `window.iniciarAnimacaoFechamento` disparado via `useFocusEffect`
+    quando a tela do cenário recupera o foco, MAIS um reset defensivo
+    instantâneo dentro do próprio `window.selecionarLivro` como rede de
+    segurança adicional.
+
+17. **Transições de posição/rotação baseadas em `lerp` de fator fixo por
+    frame (ex: `pos.lerp(alvo, 0.15)`) convergem rápido demais e parecem
+    um corte/zoom instantâneo, não uma animação.** Para qualquer
+    transição que precise "se sentir" como uma animação (pegar/guardar
+    o livro, por exemplo), usar interpolação com tempo real
+    (`performance.now()` como referência) e uma função de easing
+    explícita, capturando o estado de origem no exato frame em que o
+    alvo muda — não um lerp contínuo sem noção de duração.
 
 ## Progresso atual (MVP)
 
 **Concluído:**
 - Setup do projeto (Expo Router).
-- **Cenário 3D via WebView + Three.js puro** (`CenaWebGL.tsx`): sala
-  (chão, teto, 4 paredes), estante com prateleira, janela com cruz e luz
-  direcional simulando sol, livros posicionados dinamicamente a partir do
-  store. Câmera fixa em um ponto com rotação livre limitada (arrastar).
-  Toque num livro seleciona (desliza pra frente, mostra a capa
-  brevemente — ver pendência abaixo) e permite girar o livro arrastando;
-  toque fora ou botão "Guardar" desseleciona. Performance excelente
-  (~120 FPS observados no teste isolado que validou a migração,
-  fluidez confirmada no app principal também).
+- **Cenário 3D via WebView + Three.js puro**, dividido em módulos por
+  responsabilidade (ver seção "Estrutura do cenário 3D" acima): sala,
+  estante, janela com luz direcional, livros posicionados dinamicamente.
+  Câmera fixa com rotação livre limitada (arrastar), iniciando
+  corretamente virada para a estante (bug de sinal no yaw corrigido).
+  Iluminação recalibrada (intensidades de luz ambiente, pontual e
+  direcional reduzidas em relação à versão original, que estava
+  estourada).
+- **Seleção e destaque do livro**: toque num livro seleciona (desliza
+  pra frente, mostra a capa) e permite girar arrastando; quando
+  selecionado e sem estar sendo arrastado, tem uma leve oscilação idle
+  (balanço sutil, como "na mão" de alguém). O movimento de
+  pegar/guardar (posição e rotação do grupo do livro) usa uma transição
+  de **tempo real com easing** (~480ms, easeInOutCubic) disparada no
+  frame exato em que a seleção muda — não mais um `lerp` de fator fixo,
+  que antes convergia tão rápido que parecia um corte/zoom instantâneo
+  em vez de uma animação perceptível.
+  Toque fora ou botão "Guardar" desseleciona (ambos sincronizados
+  corretamente com a WebView).
+- **Animação de abrir/fechar o livro** (capa + páginas simuladas): ao
+  apertar "Ler Agora", a capa do livro selecionado gira em torno de uma
+  dobradiça (`grupoAbertura`) e um pequeno leque de 3 "páginas" (planos
+  com textura genérica de texto, gerada via canvas 2D) abre atrás dela
+  com ângulos e atrasos diferentes, dando sensação de folhas fanning —
+  disparada via `CenaWebGL.iniciarAberturaLivro()` e sincronizada com um
+  fade nativo, só navegando para `/leitura/[id]` depois que a WebView
+  confirma `{tipo:'aberturaConcluida'}`. **Ao voltar da leitura**, a
+  tela inicial detecta o retorno de foco (`useFocusEffect`) e dispara a
+  animação REVERSA (`iniciarFechamentoLivro`, easing de entrada,
+  ~500ms) antes de revelar o cenário com fade — isso também corrigiu um
+  bug onde sair rápido da leitura deixava a capa visualmente travada
+  aberta (não existia nenhuma lógica de fechamento antes). Como rede de
+  segurança adicional, `window.selecionarLivro` sempre reseta
+  instantaneamente a rotação/visibilidade de capa e páginas de todos os
+  livros, então mesmo um caso não previsto de interrupção não deixa
+  estado visual inconsistente.
 - Importação de PDF: seleciona arquivo → copia para armazenamento local
   → processa via WebView+PDF.js (conta páginas, gera imagem da primeira
   página como capa, calcula cor média para a lombada, com crop
@@ -235,74 +331,47 @@ utils/ → funções utilitárias puras
 - Livros com espessura proporcional ao número de páginas e cor da
   lombada extraída da capa.
 - **Editor de lombada** (`EditorLombada.tsx` + `GeradorLombada.tsx`):
-  múltiplas camadas de texto (até 4) com posicionamento livre 2D
-  (arrasta na prévia), rotação livre (-180 a 180°), 6 fontes web-safe,
-  espaçamento entre letras, duplicar camada, cor sólida ou extraída da
-  capa, prévia ao vivo debounced.
+  múltiplas camadas de texto (até 4) com posicionamento livre 2D, rotação
+  livre, 6 fontes web-safe, espaçamento entre letras, duplicar camada,
+  cor sólida ou extraída da capa, prévia ao vivo debounced.
 - **Painel de ações do livro** (`PainelAcaoLivro.tsx`): bottom sheet com
   "modo edição" (título/autor/nota), badges (nota estilo IMDB 0-10 em
   passos de 0.5, gênero, favorito), barra de progresso de leitura,
   botões Ler/Guardar/Editar lombada.
 - **Tela de leitura de PDF** (`src/app/leitura/[id].tsx`): renderização
-  lazy/progressiva via `IntersectionObserver`, canvas em alta resolução
-  (DPR até 2.5x), escala dinâmica pela largura da tela, rastreamento de
-  progresso robusto (scroll + heartbeat + confirmação de restauração
-  inicial), fechamento sincronizado via `beforeRemove`, retomada de
-  leitura na página salva.
-- **Configurações avançadas de leitura**: múltiplos temas (papel, claro,
-  algodão, sépia, noturno, escuro — só noturno/escuro usam inversão de
-  cor de verdade, os demais pintam o fundo do canvas diretamente),
-  brilho via overlay, orientação de tela (auto/retrato/paisagem) com
-  `expo-screen-orientation`, modo de rolagem contínuo vs paginado (com
-  zonas de toque nas bordas + swipe), leitura automática (modo "pular
-  página" em intervalo configurável, ou "rolar" suavemente — só no modo
-  contínuo), controle flutuante arrastável de leitura automática,
-  velocidade ajustável via slider de 10 níveis com escala exponencial
-  (compartilhada entre painel expandido e controle flutuante),
-  estatísticas de leitura por livro (tempo total, sessões, velocidade
-  média, tempo restante estimado) via `useEstatisticasLeituraStore`.
-  Painel inferior único (não empilha modais), sem véu escuro
-  (`Modal` do RN foi trocado por `View` absoluta — `Modal` sempre aplica
-  véu do sistema no Android, impossível de remover). Marcadores de
-  capítulo na barra de progresso (extraídos do PDF via
-  `getOutline()`/`getPageIndex()`), com indicador de "X páginas até o
-  próximo capítulo".
+  lazy/progressiva, canvas em alta resolução (DPR até 2.5x), escala
+  dinâmica pela largura da tela, rastreamento de progresso robusto,
+  fechamento sincronizado via `beforeRemove`, retomada de leitura na
+  página salva.
+- **Configurações avançadas de leitura**: múltiplos temas, brilho via
+  overlay, orientação de tela, modo de rolagem contínuo vs paginado,
+  leitura automática (pular página ou rolar suave), controle flutuante
+  arrastável, velocidade ajustável via slider de 10 níveis com escala
+  exponencial, estatísticas de leitura por livro. Marcadores de capítulo
+  na barra de progresso.
 - Navbar em pílula (`NavbarPilula.tsx`) com 3 abas: Configurações,
   Biblioteca (home), Perfil — telas de Configurações e Perfil ainda são
   placeholders vazios.
 
-**Pendências imediatas (deixadas para a próxima sessão, migração ainda
-"quente"):**
-- **Capa e lombada não estão aparecendo visualmente** no cenário WebGL
-  novo — o carregamento de textura via `THREE.TextureLoader` dentro da
-  WebView pode estar falhando silenciosamente (verificar se o caminho
-  `file://` do `caminhoImagemCapa` é acessível de dentro da WebView —
-  pode precisar de `allowFileAccess`/`allowUniversalAccessFromFileURLs`
-  ajustados, ou de servir a imagem como base64 em vez de caminho de
-  arquivo direto, similar ao que já se faz no `GeradorLombada.tsx` e
-  `ProcessadorPdf.tsx`). A lombada em si também não está usando a
-  textura de lombada gerada (`caminhoImagemLombada`) ainda — o
-  `CenaWebGL.tsx` atual só pinta a lombada com `corLombada` sólida,
-  ainda não foi conectada a textura da lombada gerada pelo editor.
-- **Sensibilidade de arrasto (câmera e rotação do livro) está alta
-  demais** no `CenaWebGL.tsx` — reduzir `SENSIBILIDADE_CAMERA` (hoje
-  0.0035) e `SENSIBILIDADE_ROTACAO_LIVRO` (hoje 0.012).
+**Pendências imediatas:**
+- **Textura de lombada gerada pelo editor** (`caminhoImagemLombada`)
+  ainda não está sendo aplicada como textura real na lombada dentro do
+  `CenaWebGL` — hoje só pinta com `corLombada` sólida.
+- Validar em device físico que a animação de fechamento realmente cobre
+  TODOS os caminhos de saída da tela de leitura (botão de voltar, swipe
+  no iOS, gesto de voltar do Android) — o `useFocusEffect` deve cobrir
+  os três por depender de foco de navegação, não de um evento
+  específico, mas vale confirmar visualmente.
 
-**Em andamento / próximos passos (depois das pendências acima):**
-- Reintroduzir efeito de relevo/desgaste sutil e textura de blocos de
-  papel (existiam na versão R3F antiga via `DataTexture`, adiados na
-  migração — precisam ser reimplementados em Three.js puro/JS de canvas
-  dentro da WebView).
+**Em andamento / próximos passos:**
+- Reintroduzir efeito de relevo/desgaste mais elaborado (a versão atual
+  em `scriptTexturas.ts` já dá conta do básico via canvas 2D).
 - Usuário vai iterar no **design visual** (painel do livro, navbar em
-  pílula, paleta de cores) usando outras ferramentas de IA para UI
-  antes de trazer decisões mais concretas de volta pro projeto.
+  pílula, paleta de cores) usando outras ferramentas de IA para UI antes
+  de trazer decisões mais concretas de volta pro projeto.
 - Telas de Configurações e Perfil (hoje placeholders).
 - Melhorar distribuição visual dos livros na prateleira.
-- Refinar câmera.
-- Modelos `.glb`/objetos decorativos para mobília (agora mais viável
-  puramente em termos de performance, já que o gargalo do `expo-gl` foi
-  eliminado — mas ainda precisa ser adaptado para o pipeline
-  WebView/Three.js puro, não R3F).
+- Modelos `.glb`/objetos decorativos para mobília.
 
 **Adiado para depois do MVP:**
 - Sistema de busca (usará gênero/favorito/nome do painel).
@@ -310,12 +379,9 @@ utils/ → funções utilitárias puras
 - Múltiplas estantes, adicionar/mover/remover estante.
 - Suporte a EPUB, MOBI, CBZ, CBR (hoje só PDF).
 - Backend, contas de usuário, sincronização em nuvem.
-- Persistência local real (hoje o Zustand é só em memória, perde tudo
-  ao reiniciar o app — provavelmente vai precisar de
-  `AsyncStorage`/`expo-sqlite` em algum momento — isso importa mais
+- Persistência local real (hoje o Zustand é só em memória — importa mais
   agora que existem estatísticas de leitura e progresso valiosos que se
   perdem a cada restart).
 - Features sociais (clubes do livro, chat, visitar bibliotecas de
   outros usuários).
-- Metadados automáticos via API pública (título/autor reais, hoje é só
-  o nome do arquivo, editável manualmente).
+- Metadados automáticos via API pública.
