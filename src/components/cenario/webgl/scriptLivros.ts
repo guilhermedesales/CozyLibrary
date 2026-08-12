@@ -185,7 +185,7 @@ function construirLivros(livros) {
     // Grupos próprios, pivotados na mesma dobradiça, mas cada um gira
     // até um ângulo MENOR que a capa e com atraso diferente (definido em
     // scriptTransicao.ts) — cria a sensação de várias folhas abrindo em
-    // leque atrás da capa, em vez de um painel único e "chapado".
+    // leque atrás da capa, em vez de um painel único "chapado".
     const texturaPagina = obterTexturaPaginaGenerica();
     const gruposPaginas = [];
     for (let p = 0; p < NUMERO_PAGINAS_ABERTURA; p++) {
@@ -237,6 +237,15 @@ window.selecionarLivro = function (id) {
   // a rodar/terminar) voltam pro estado fechado instantaneamente aqui,
   // ANTES de qualquer nova seleção. Isso é o que impede o bug de "capa
   // travada pra cima" ao trocar de livro ou reabrir o mesmo livro.
+  //
+  // Também destrava a orientação (ver scriptInteracao.ts) — se por
+  // algum motivo uma troca de seleção acontecer no meio de uma
+  // animação de abrir/fechar (não deveria, mas por segurança), o
+  // livro não deve continuar travado indefinidamente.
+  if (typeof travarOrientacaoLivro !== 'undefined') {
+    travarOrientacaoLivro = false;
+  }
+
   Object.entries(meshesPorLivro).forEach(([livroId, entrada]) => {
     if (entrada.capaPlane) entrada.capaPlane.visible = livroId === id;
     if (entrada.grupoAbertura) entrada.grupoAbertura.rotation.y = 0;

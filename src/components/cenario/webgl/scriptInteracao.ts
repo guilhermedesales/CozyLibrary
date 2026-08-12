@@ -19,6 +19,17 @@ const VELOCIDADE_OSCILACAO_IDLE = 0.0009; // multiplicador de performance.now()
 // de um livro muda.
 const DURACAO_TRANSICAO_SELECAO_MS = 480;
 
+// Enquanto true, o livro selecionado é "travado" de frente pra câmera:
+// nenhuma rotação de arrasto do usuário (rotacaoLivroY/X) nem
+// oscilação idle é aplicada, e a posição/rotação vão DIRETO pro alvo
+// (sem lerp) em vez de convergir gradualmente. Ligado logo antes de
+// iniciar a animação de abrir/fechar a capa (scriptTransicao.ts) —
+// sem isso, se o usuário tivesse girado o livro com o dedo antes de
+// apertar "Ler Agora", a dobradiça giraria em torno de um livro
+// "torto", e a capa pareceria abrir pro lado errado em vez de pra
+// tela.
+let travarOrientacaoLivro = false;
+
 function clamp(v, min, max) { return Math.min(Math.max(v, min), max); }
 
 function facilitarEntradaSaidaCubica(t) {
@@ -55,13 +66,24 @@ function atualizarFrame() {
       camera.getWorldDirection(vetorFrente);
       vetorAlvo.copy(camera.position).addScaledVector(vetorFrente, DISTANCIA_DESTAQUE_LIVRO);
       alvoPos = vetorAlvo;
-      const oscilacao = arrastando ? 0 : Math.sin(agora * VELOCIDADE_OSCILACAO_IDLE) * AMPLITUDE_OSCILACAO_IDLE;
+      const semOscilacao = arrastando || travarOrientacaoLivro;
+      const oscilacao = semOscilacao ? 0 : Math.sin(agora * VELOCIDADE_OSCILACAO_IDLE) * AMPLITUDE_OSCILACAO_IDLE;
       alvoRotY = camera.rotation.y - Math.PI / 2 + rotacaoLivroY + oscilacao;
       alvoRotX = rotacaoLivroX;
     } else {
       alvoPos = entrada.posicaoRepouso;
       alvoRotY = 0;
       alvoRotX = 0;
+    }
+
+    if (selecionado && travarOrientacaoLivro) {
+      // Snap direto pro alvo, sem lerp/transição — garante que, no
+      // frame em que a animação de abrir/fechar a capa começa, o
+      // livro já esteja EXATAMENTE de frente pra câmera.
+      entrada.grupo.position.copy(alvoPos);
+      entrada.grupo.rotation.y = alvoRotY;
+      entrada.grupo.rotation.x = alvoRotX;
+      return;
     }
 
     const tempoDecorrido = agora - (entrada.tempoInicioTransicaoSelecao || 0);
@@ -84,6 +106,24 @@ function atualizarFrame() {
     }
   });
 }
+
+// Trava o livro selecionado de frente pra câmera (zera qualquer
+// rotação de arrasto residual) e faz o próximo frame do loop de
+// animação aplicar essa orientação INSTANTANEAMENTE — chamado pelo
+// scriptTransicao.ts logo antes de girar a dobradiça da capa, tanto
+// na abertura quanto no fechamento.
+window.prepararLivroParaTransicao = function () {
+  rotacaoLivroY = 0;
+  rotacaoLivroX = 0;
+  travarOrientacaoLivro = true;
+};
+
+// Destrava a orientação — o livro volta a responder a arrasto e
+// oscilação idle normalmente. Chamado ao fim da animação de
+// fechamento.
+window.destravarOrientacaoLivro = function () {
+  travarOrientacaoLivro = false;
+};
 
 function animar() {
   requestAnimationFrame(animar);

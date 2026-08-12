@@ -23,6 +23,7 @@ import {
   velocidadeParaProporcaoRolar,
   NIVEIS_VELOCIDADE_LEITURA_AUTOMATICA,
 } from '@/utils/velocidadeLeituraAutomatica';
+import { obterBase64PdfCacheado, salvarBase64PdfCache } from '@/utils/cachePdfBase64';
 
 const TIMEOUT_FALLBACK_FECHAMENTO_MS = 600;
 const TIMEOUT_FALLBACK_DESBLOQUEIO_SLIDER_MS = 1500;
@@ -698,8 +699,22 @@ export default function TelaLeitura() {
   useEffect(() => {
     async function carregarPdf() {
       if (!livro) return;
-      const arquivo = new File(livro.caminhoArquivoPdf);
-      const base64 = await arquivo.base64();
+
+      // Reabrir o mesmo livro nesta sessão do app pula a leitura +
+      // codificação base64 do arquivo (a parte mais cara desse
+      // processo pra PDFs grandes) usando o cache em memória — é isso
+      // que faz a segunda abertura de um livro parecer bem mais
+      // rápida que a primeira, como em outros leitores.
+      const cacheado = obterBase64PdfCacheado(livro.caminhoArquivoPdf);
+      let base64: string;
+      if (cacheado) {
+        base64 = cacheado;
+      } else {
+        const arquivo = new File(livro.caminhoArquivoPdf);
+        base64 = await arquivo.base64();
+        salvarBase64PdfCache(livro.caminhoArquivoPdf, base64);
+      }
+
       setHtml(
         gerarHtmlLeitor(
           base64,
