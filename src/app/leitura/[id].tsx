@@ -1,19 +1,26 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View, StyleSheet, Pressable, Text, ActivityIndicator } from 'react-native';
 import { useLocalSearchParams, router } from 'expo-router';
 import { useNavigation } from '@react-navigation/native';
-import { Feather } from '@expo/vector-icons';
+import { Feather, MaterialIcons } from '@expo/vector-icons';
 import { WebView, WebViewMessageEvent } from 'react-native-webview';
 import { File } from 'expo-file-system';
 import { useBibliotecaStore } from '@/stores/useBibliotecaStore';
 import { useConfiguracaoLeituraStore } from '@/stores/useConfiguracaoLeituraStore';
 import { useEstatisticasLeituraStore } from '@/stores/useEstatisticasLeituraStore';
+import { useMarcacoesStore } from '@/stores/useMarcacoesStore';
 import { useCorPapelLeitura } from '@/hooks/useCorPapelLeitura';
 import { useOrientacaoLeitura } from '@/hooks/useOrientacaoLeitura';
+import { useNavegacaoTemporaria } from '@/hooks/useNavegacaoTemporaria';
 import { COR_SEPARADOR_PAGINAS } from '@/constants/temasLeitura';
 import { PainelInferiorLeitura, VisaoPainelLeitura } from '@/components/pdf/PainelInferiorLeitura';
 import { ControleFlutuanteLeituraAutomatica } from '@/components/pdf/ControleFlutuanteLeituraAutomatica';
+import { MenuContextualTexto } from '@/components/pdf/MenuContextualTexto';
+import { AcoesDestaque } from '@/components/pdf/AcoesDestaque';
+import { EditorNota } from '@/components/pdf/EditorNota';
+import { BotaoVoltarNavegacao } from '@/components/pdf/BotaoVoltarNavegacao';
 import { TipoLeituraAutomatica } from '@/types/leitura';
+import { Destaque, Marcacao, Nota, RetanguloRelativo } from '@/types/marcacao';
 import {
   nivelParaProporcao,
   proporcaoParaNivel,
@@ -62,6 +69,7 @@ function gerarHtmlLeitor(
       margin: 0 auto;
       background: transparent;
       border-bottom: 1px solid ${COR_SEPARADOR_PAGINAS};
+      position: relative;
     }
     .pagina-placeholder canvas {
       display: block;
@@ -110,6 +118,52 @@ function gerarHtmlLeitor(
       transition: opacity 0.15s ease;
       z-index: 999;
     }
+
+    /* ---- Camada de texto (seleção real do PDF.js) ---- */
+    .camada-texto {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      line-height: 1;
+      /* ALTERADO: era z-index 5, ficava ACIMA da camada de
+         marcações e roubava todo clique em cima de um destaque
+         antes dele chegar no listener do próprio destaque — por
+         isso não dava pra reabrir o popup de edição depois de criado.
+         Agora fica ABAIXO (z-index 4 vs 5 da camada de marcações). */
+      z-index: 4;
+    }
+    .camada-texto span {
+      position: absolute;
+      color: transparent;
+      white-space: pre;
+      cursor: text;
+      transform-origin: 0% 0%;
+    }
+    .camada-texto ::selection {
+      background: rgba(90,150,255,0.35);
+    }
+
+    /* ---- Camada de marcações (destaques renderizados) ---- */
+    .camada-marcacoes {
+      position: absolute;
+      inset: 0;
+      /* ALTERADO: era 4, agora fica acima da camada de texto (5) */
+      z-index: 5;
+      pointer-events: none;
+    }
+    .marca-destaque {
+      position: absolute;
+      pointer-events: auto;
+      mix-blend-mode: multiply;
+      border-radius: 2px;
+    }
+    .marca-destaque.flash {
+      animation: piscarDestaque 900ms ease;
+    }
+    @keyframes piscarDestaque {
+      0% { outline: 3px solid rgba(255,255,255,0.9); outline-offset: 1px; }
+      100% { outline: 3px solid rgba(255,255,255,0); outline-offset: 1px; }
+    }
   </style>
 </head>
 <body>
@@ -132,6 +186,8 @@ function gerarHtmlLeitor(
     let documento = null;
     let paginasCache = {};
     let canvasesPorPagina = {};
+    let camadasTextoPorPagina = {};
+    let camadasMarcacoesPorPagina = {};
     let viewportBase = null;
     let escalaCss = 1;
     let escalaRenderizacao = 1;
@@ -149,6 +205,8 @@ function gerarHtmlLeitor(
     let corFundoAtual = '${corFundoInicial}';
     let filtroTextoAtual = '${filtroCanvasInicial}';
     let filtroImagensAtual = '${filtroImagensInicial}';
+
+    let marcacoesPorPagina = {};
 
     window.aplicarConfiguracaoLeitura = function (corFundo, filtroTexto, filtroImagens, brilho) {
       document.body.style.backgroundColor = corFundo;
@@ -171,8 +229,6 @@ function gerarHtmlLeitor(
     function aplicarFiltroNoCanvas(canvas) {
       canvas.style.filter = canvas.dataset.temImagem === '1' ? filtroImagensAtual : filtroTextoAtual;
     }
-
-    // ---- Modo de rolagem (contínuo vs paginado) ----
 
     function mostrarSomentePaginaAtiva(numero) {
       document.querySelectorAll('.pagina-placeholder').forEach((el) => {
@@ -241,6 +297,33 @@ function gerarHtmlLeitor(
       });
     };
 
+    window.irParaTrechoNaPagina = function (numero, retangulo) {
+      window.irParaPagina(numero);
+      setTimeout(() => {
+        if (modoRolagemAtual !== 'paginado') {
+          const placeholder = document.querySelector('.pagina-placeholder[data-numero-pagina="' + numero + '"]');
+          if (placeholder && retangulo) {
+            const altura = parseFloat(placeholder.style.height) || placeholder.offsetHeight;
+            const offsetDentroDaPagina = retangulo.yProporcional * altura;
+            const alvoScroll = placeholder.offsetTop + offsetDentroDaPagina - window.innerHeight / 2;
+            window.scrollTo({ top: Math.max(0, alvoScroll), behavior: 'smooth' });
+          }
+        }
+        setTimeout(() => destacarFlash(numero), 280);
+      }, 350);
+    };
+
+    function destacarFlash(numero) {
+      const camada = camadasMarcacoesPorPagina[numero];
+      if (!camada) return;
+      const divs = camada.querySelectorAll('.marca-destaque');
+      divs.forEach((div) => {
+        div.classList.remove('flash');
+        void div.offsetWidth;
+        div.classList.add('flash');
+      });
+    }
+
     document.getElementById('zona-esquerda').addEventListener('click', () => {
       if (modoRolagemAtual !== 'paginado') return;
       window.irParaPagina(paginaAtualEnviada - 1);
@@ -270,7 +353,32 @@ function gerarHtmlLeitor(
       }
     });
 
-    // ---- Leitura automática — modo "rolar" (rolagem suave) ----
+    let scrollTravadoDuranteSelecao = false;
+    let scrollYTravadoDuranteSelecao = 0;
+
+    document.body.addEventListener('touchstart', () => {
+      if (modoRolagemAtual !== 'continuo') return;
+      const selecao = window.getSelection();
+      if (selecao && !selecao.isCollapsed) {
+        scrollTravadoDuranteSelecao = true;
+        scrollYTravadoDuranteSelecao = window.scrollY;
+      }
+    }, { passive: true });
+
+    document.body.addEventListener('touchend', () => {
+      scrollTravadoDuranteSelecao = false;
+    }, { passive: true });
+
+    document.body.addEventListener('touchcancel', () => {
+      scrollTravadoDuranteSelecao = false;
+    }, { passive: true });
+
+    window.addEventListener('scroll', () => {
+      if (scrollTravadoDuranteSelecao && window.scrollY !== scrollYTravadoDuranteSelecao) {
+        window.scrollTo(0, scrollYTravadoDuranteSelecao);
+      }
+    }, { passive: true });
+
     let rolagemAutomaticaAtiva = false;
     let ultimoTimestampRolagem = null;
     let velocidadeRolagemPxPorSegundo = 35;
@@ -315,8 +423,6 @@ function gerarHtmlLeitor(
       window.pararRolagemAutomatica();
       window.iniciarRolagemAutomatica(velocidadePxPorSegundo);
     };
-
-    // ---- fim leitura automática / modo de rolagem ----
 
     function capturarPosicoesDosPlaceholders() {
       const elementos = document.querySelectorAll('.pagina-placeholder');
@@ -440,25 +546,187 @@ function gerarHtmlLeitor(
 
       canvas.dataset.renderizado = '1';
       canvas.dataset.renderizando = '0';
+
+      renderizarCamadaTexto(numeroPagina).then(() => desenharDestaquesDaPagina(numeroPagina));
     }
 
-    let observador = null;
+    async function renderizarCamadaTexto(numeroPagina) {
+      const camada = camadasTextoPorPagina[numeroPagina];
+      if (!camada || camada.dataset.renderizada === '1') return;
+      camada.dataset.renderizada = '1';
+      const escalaNoMomento = escalaCss;
+      try {
+        const pagina = paginasCache[numeroPagina] || (paginasCache[numeroPagina] = await documento.getPage(numeroPagina));
+        const viewportCss = pagina.getViewport({ scale: escalaNoMomento });
+        camada.style.width = viewportCss.width + 'px';
+        camada.style.height = viewportCss.height + 'px';
 
-    function observarTodosPlaceholders() {
-      if (observador) observador.disconnect();
-      observador = new IntersectionObserver(
-        (entradas) => {
-          for (const entrada of entradas) {
-            if (!entrada.isIntersecting) continue;
-            const numeroPagina = parseInt(entrada.target.dataset.numeroPagina, 10);
-            const canvas = canvasesPorPagina[numeroPagina];
-            if (canvas) renderizarPaginaNoCanvas(numeroPagina, canvas);
-          }
-        },
-        { rootMargin: MARGEM_PRE_RENDERIZACAO }
-      );
-      document.querySelectorAll('.pagina-placeholder').forEach((el) => observador.observe(el));
+        camada.style.setProperty('--scale-factor', String(viewportCss.scale));
+        camada.style.setProperty('--total-scale-factor', String(viewportCss.scale));
+
+        const conteudoTexto = await pagina.getTextContent();
+        camada.innerHTML = '';
+        await pdfjsLib.renderTextLayer({
+          textContentSource: conteudoTexto,
+          container: camada,
+          viewport: viewportCss,
+        }).promise;
+      } catch (erro) {
+        // PDF sem texto extraível — a seleção não fica disponível.
+      }
     }
+
+    const ALPHA_DESTAQUE = 0.32;
+
+    function hexParaRgba(hex, alpha) {
+      const limpo = String(hex || '').replace('#', '');
+      if (limpo.length !== 6) return 'rgba(245,213,71,' + alpha + ')';
+      const r = parseInt(limpo.substring(0, 2), 16);
+      const g = parseInt(limpo.substring(2, 4), 16);
+      const b = parseInt(limpo.substring(4, 6), 16);
+      if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return 'rgba(245,213,71,' + alpha + ')';
+      return 'rgba(' + r + ',' + g + ',' + b + ',' + alpha + ')';
+    }
+
+    const LARGURA_MINIMA_RETANGULO_PX = 1;
+    const ALTURA_MINIMA_RETANGULO_PX = 2;
+    const LIMIAR_MESMA_LINHA_PX = 3;
+    const MARGEM_TOLERANCIA_PAGINA_PX = 2;
+
+    function normalizarRetangulos(rects, retanguloPagina, larguraPagina, alturaPagina) {
+      const validos = rects
+        .filter((r) => r.width >= LARGURA_MINIMA_RETANGULO_PX && r.height >= ALTURA_MINIMA_RETANGULO_PX)
+        .map((r) => ({
+          left: r.left - retanguloPagina.left,
+          top: r.top - retanguloPagina.top,
+          right: r.right - retanguloPagina.left,
+          bottom: r.bottom - retanguloPagina.top,
+        }))
+        .filter(
+          (r) =>
+            r.left >= -MARGEM_TOLERANCIA_PAGINA_PX &&
+            r.top >= -MARGEM_TOLERANCIA_PAGINA_PX &&
+            r.right <= larguraPagina + MARGEM_TOLERANCIA_PAGINA_PX &&
+            r.bottom <= alturaPagina + MARGEM_TOLERANCIA_PAGINA_PX
+        );
+
+      if (validos.length === 0) return [];
+
+      validos.sort((a, b) => a.top - b.top || a.left - b.left);
+
+      const linhas = [];
+      validos.forEach((r) => {
+        const ultima = linhas[linhas.length - 1];
+        if (ultima && Math.abs(r.top - ultima.top) <= LIMIAR_MESMA_LINHA_PX) {
+          ultima.left = Math.min(ultima.left, r.left);
+          ultima.top = Math.min(ultima.top, r.top);
+          ultima.right = Math.max(ultima.right, r.right);
+          ultima.bottom = Math.max(ultima.bottom, r.bottom);
+        } else {
+          linhas.push({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+        }
+      });
+
+      return linhas.map((r) => ({
+        xProporcional: r.left / larguraPagina,
+        yProporcional: r.top / alturaPagina,
+        larguraProporcional: (r.right - r.left) / larguraPagina,
+        alturaProporcional: (r.bottom - r.top) / alturaPagina,
+      }));
+    }
+
+    function desenharDestaquesDaPagina(numeroPagina) {
+      const camada = camadasMarcacoesPorPagina[numeroPagina];
+      if (!camada) return;
+      const lista = marcacoesPorPagina[numeroPagina] || marcacoesPorPagina[String(numeroPagina)] || [];
+      camada.innerHTML = '';
+      const placeholder = document.querySelector('.pagina-placeholder[data-numero-pagina="' + numeroPagina + '"]');
+      if (!placeholder) return;
+
+      const retanguloPlaceholder = placeholder.getBoundingClientRect();
+      const largura = retanguloPlaceholder.width;
+      const altura = retanguloPlaceholder.height;
+      if (largura <= 0 || altura <= 0) return;
+
+      lista.forEach((item) => {
+        const corComAlpha = hexParaRgba(item.cor, ALPHA_DESTAQUE);
+        (item.retangulos || []).forEach((r) => {
+          const div = document.createElement('div');
+          div.className = 'marca-destaque';
+          div.dataset.destaqueId = item.id;
+          div.style.left = (r.xProporcional * largura) + 'px';
+          div.style.top = (r.yProporcional * altura) + 'px';
+          div.style.width = (r.larguraProporcional * largura) + 'px';
+          div.style.height = (r.alturaProporcional * altura) + 'px';
+          div.style.background = corComAlpha;
+          div.addEventListener('click', (evento) => {
+            evento.stopPropagation();
+            window.ReactNativeWebView.postMessage(JSON.stringify({ tipo: 'tocouDestaque', id: item.id }));
+          });
+          camada.appendChild(div);
+        });
+      });
+    }
+
+    window.aplicarMarcacoes = function (json) {
+      try {
+        marcacoesPorPagina = JSON.parse(json);
+        Object.keys(marcacoesPorPagina).forEach((chave) => {
+          desenharDestaquesDaPagina(parseInt(chave, 10));
+        });
+      } catch (erro) {
+        // ignora payload malformado
+      }
+    };
+
+    let timeoutSelecao = null;
+    document.addEventListener('selectionchange', () => {
+      if (timeoutSelecao) clearTimeout(timeoutSelecao);
+      timeoutSelecao = setTimeout(tratarMudancaSelecao, 150);
+    });
+
+    function tratarMudancaSelecao() {
+      const selecao = window.getSelection();
+      if (!selecao || selecao.isCollapsed || selecao.rangeCount === 0) {
+        window.ReactNativeWebView.postMessage(JSON.stringify({ tipo: 'selecaoLimpa' }));
+        return;
+      }
+      const texto = selecao.toString().trim();
+      if (!texto) {
+        window.ReactNativeWebView.postMessage(JSON.stringify({ tipo: 'selecaoLimpa' }));
+        return;
+      }
+
+      const range = selecao.getRangeAt(0);
+      const nodoInicial = range.startContainer.nodeType === 1
+        ? range.startContainer
+        : range.startContainer.parentElement;
+      const placeholder = nodoInicial ? nodoInicial.closest('.pagina-placeholder') : null;
+      if (!placeholder) return;
+
+      const numeroPagina = parseInt(placeholder.dataset.numeroPagina, 10);
+
+      const retanguloPagina = placeholder.getBoundingClientRect();
+      const larguraPagina = retanguloPagina.width;
+      const alturaPagina = retanguloPagina.height;
+      if (larguraPagina <= 0 || alturaPagina <= 0) return;
+
+      const rectsBrutos = Array.from(range.getClientRects());
+      const retangulos = normalizarRetangulos(rectsBrutos, retanguloPagina, larguraPagina, alturaPagina);
+      if (retangulos.length === 0) return;
+
+      window.ReactNativeWebView.postMessage(JSON.stringify({
+        tipo: 'selecaoTexto',
+        pagina: numeroPagina,
+        texto,
+        retangulos,
+      }));
+    }
+
+    window.limparSelecao = function () {
+      const selecao = window.getSelection();
+      if (selecao) selecao.removeAllRanges();
+    };
 
     function recalcularLayout() {
       const larguraDisponivelCss = window.innerWidth - MARGEM_LATERAL_PX * 2;
@@ -474,8 +742,16 @@ function gerarHtmlLeitor(
         el.style.height = viewportCss.height + 'px';
 
         const canvas = canvasesPorPagina[numeroPagina];
-        if (canvas && canvas.dataset.renderizado === '1') {
+        const jaEstavaRenderizado = !!(canvas && canvas.dataset.renderizado === '1');
+        if (canvas && jaEstavaRenderizado) {
           canvas.dataset.renderizado = '0';
+        }
+
+        const camadaTexto = camadasTextoPorPagina[numeroPagina];
+        if (camadaTexto) camadaTexto.dataset.renderizada = '0';
+
+        if (jaEstavaRenderizado) {
+          renderizarCamadaTexto(numeroPagina).then(() => desenharDestaquesDaPagina(numeroPagina));
         }
       });
 
@@ -552,6 +828,16 @@ function gerarHtmlLeitor(
         placeholder.appendChild(canvas);
         canvasesPorPagina[i] = canvas;
 
+        const camadaTexto = document.createElement('div');
+        camadaTexto.className = 'camada-texto';
+        placeholder.appendChild(camadaTexto);
+        camadasTextoPorPagina[i] = camadaTexto;
+
+        const camadaMarcacoes = document.createElement('div');
+        camadaMarcacoes.className = 'camada-marcacoes';
+        placeholder.appendChild(camadaMarcacoes);
+        camadasMarcacoesPorPagina[i] = camadaMarcacoes;
+
         container.appendChild(placeholder);
       }
 
@@ -570,6 +856,25 @@ function gerarHtmlLeitor(
       observarTodosPlaceholders();
       extrairCapitulos();
     }
+
+    let observador = null;
+
+    function observarTodosPlaceholders() {
+      if (observador) observador.disconnect();
+      observador = new IntersectionObserver(
+        (entradas) => {
+          for (const entrada of entradas) {
+            if (!entrada.isIntersecting) continue;
+            const numeroPagina = parseInt(entrada.target.dataset.numeroPagina, 10);
+            const canvas = canvasesPorPagina[numeroPagina];
+            if (canvas) renderizarPaginaNoCanvas(numeroPagina, canvas);
+          }
+        },
+        { rootMargin: MARGEM_PRE_RENDERIZACAO }
+      );
+      document.querySelectorAll('.pagina-placeholder').forEach((el) => observador.observe(el));
+    }
+
     montar();
   </script>
 </body>
@@ -607,6 +912,56 @@ export default function TelaLeitura() {
   const registrarSessao = useEstatisticasLeituraStore((s) => s.registrarSessao);
   useOrientacaoLeitura(orientacao);
 
+  // ---- Marcações (marcador/destaque/nota) ----
+  const marcacoesTodas = useMarcacoesStore((s) => s.marcacoes);
+  const adicionarMarcador = useMarcacoesStore((s) => s.adicionarMarcador);
+  const removerMarcadorDaPagina = useMarcacoesStore((s) => s.removerMarcadorDaPagina);
+  const adicionarDestaque = useMarcacoesStore((s) => s.adicionarDestaque);
+  const atualizarDestaque = useMarcacoesStore((s) => s.atualizarDestaque);
+  const removerDestaque = useMarcacoesStore((s) => s.removerDestaque);
+  const adicionarNota = useMarcacoesStore((s) => s.adicionarNota);
+  const atualizarNota = useMarcacoesStore((s) => s.atualizarNota);
+  const removerNota = useMarcacoesStore((s) => s.removerNota);
+
+  const marcacoesDoLivro = useMemo(
+    () => (livro ? marcacoesTodas.filter((m) => m.livroId === livro.id) : []),
+    [marcacoesTodas, livro?.id]
+  );
+
+  const [selecaoAtual, setSelecaoAtual] = useState<{
+    pagina: number;
+    texto: string;
+    retangulos: RetanguloRelativo[];
+  } | null>(null);
+
+  const [notaEmEdicao, setNotaEmEdicao] = useState<{
+    modo: 'criar' | 'editar';
+    notaId?: string;
+    destaqueId?: string;
+    pagina: number;
+    texto: string;
+    retangulos: RetanguloRelativo[];
+    conteudoInicial?: string;
+  } | null>(null);
+
+  const [destaqueSelecionadoId, setDestaqueSelecionadoId] = useState<string | null>(null);
+
+  const destaqueAberto = useMemo<Destaque | null>(
+    () =>
+      (marcacoesDoLivro.find(
+        (m) => m.tipo === 'destaque' && m.id === destaqueSelecionadoId
+      ) as Destaque | undefined) ?? null,
+    [marcacoesDoLivro, destaqueSelecionadoId]
+  );
+
+  const notaVinculadaAoDestaqueAberto = useMemo<Nota | null>(
+    () =>
+      (marcacoesDoLivro.find(
+        (m) => m.tipo === 'nota' && (m as Nota).destaqueId === destaqueSelecionadoId
+      ) as Nota | undefined) ?? null,
+    [marcacoesDoLivro, destaqueSelecionadoId]
+  );
+
   const [html, setHtml] = useState<string | null>(null);
   const [controlesVisiveis, setControlesVisiveis] = useState(true);
   const [visaoPainel, setVisaoPainel] = useState<VisaoPainelLeitura>('padrao');
@@ -629,23 +984,33 @@ export default function TelaLeitura() {
     paginaAtualExibidaRef.current = paginaAtualExibida;
   }, [paginaAtualExibida]);
 
+  // ALTERADO: rollback de navegação (Sumário -> marcação -> "voltar
+  // pra onde eu tava"). Genérico, reaproveitado depois pela busca
+  // avançada.
+  const { emNavegacao, paginaAncora, iniciarNavegacao, sairNavegacao } = useNavegacaoTemporaria();
+
+  const marcadorPaginaAtual = useMemo(
+    () => marcacoesDoLivro.find((m) => m.tipo === 'marcador' && m.pagina === paginaAtualExibida),
+    [marcacoesDoLivro, paginaAtualExibida]
+  );
+
+  function alternarMarcadorPaginaAtual() {
+    if (!livro) return;
+    if (marcadorPaginaAtual) {
+      removerMarcadorDaPagina(livro.id, paginaAtualExibida);
+    } else {
+      adicionarMarcador(livro.id, paginaAtualExibida);
+    }
+  }
+
   // ---- Controle flutuante de leitura automática ----
   const [controleFlutuanteVisivel, setControleFlutuanteVisivel] = useState(false);
   useEffect(() => {
     if (leituraAutomaticaAtiva) setControleFlutuanteVisivel(true);
   }, [leituraAutomaticaAtiva]);
 
-  // Guarda se foi o PRÓPRIO menu avançado (sumário/aparência/leitura)
-  // quem escondeu o widget e pausou a leitura — só nesse caso
-  // restauramos os dois automaticamente ao voltar pra visão 'padrao'.
-  // Sem essa distinção, reabrir o widget depois que o usuário o fechou
-  // manualmente pelo X (ou nunca teve leitura automática ativa) seria
-  // um comportamento indesejado.
   const escondidoPeloMenuRef = useRef(false);
 
-  // Posição commitada do widget flutuante — vive AQUI (no pai, que
-  // nunca desmonta enquanto a tela de leitura está aberta) justamente
-  // pra sobreviver aos ciclos de esconder/mostrar do próprio widget.
   const [posicaoControleFlutuante, setPosicaoControleFlutuante] = useState<{ x: number; y: number } | null>(null);
 
   const tipoEfetivoLeituraAutomatica: TipoLeituraAutomatica =
@@ -672,12 +1037,6 @@ export default function TelaLeitura() {
     }
   }
 
-  // Ao abrir qualquer menu avançado (sumário/aparência/leitura): some
-  // com o widget e pausa a leitura automática (evita a página "andar
-  // sozinha" atrás do painel de config e poluir a tela). Ao FECHAR o
-  // menu (voltar pra 'padrao'), se foi este mesmo gesto que causou o
-  // esconder/pausar, desfaz os dois — reabre o widget e retoma a
-  // leitura automática de onde parou.
   function mudarVisaoPainel(visao: VisaoPainelLeitura) {
     if (visao !== 'padrao') {
       if (controleFlutuanteVisivel) {
@@ -700,11 +1059,6 @@ export default function TelaLeitura() {
     async function carregarPdf() {
       if (!livro) return;
 
-      // Reabrir o mesmo livro nesta sessão do app pula a leitura +
-      // codificação base64 do arquivo (a parte mais cara desse
-      // processo pra PDFs grandes) usando o cache em memória — é isso
-      // que faz a segunda abertura de um livro parecer bem mais
-      // rápida que a primeira, como em outros leitores.
       const cacheado = obterBase64PdfCacheado(livro.caminhoArquivoPdf);
       let base64: string;
       if (cacheado) {
@@ -746,6 +1100,22 @@ export default function TelaLeitura() {
       `window.definirModoRolagem && window.definirModoRolagem(${JSON.stringify(modoRolagem)}); true;`
     );
   }, [modoRolagem, html]);
+
+  useEffect(() => {
+    if (!webviewRef.current || !html) return;
+    const porPagina: Record<number, { id: string; cor: string; retangulos: RetanguloRelativo[] }[]> = {};
+    marcacoesDoLivro.forEach((m) => {
+      if (m.tipo === 'destaque') {
+        if (!porPagina[m.pagina]) porPagina[m.pagina] = [];
+        porPagina[m.pagina].push({ id: m.id, cor: m.cor, retangulos: m.retangulos });
+      }
+    });
+    webviewRef.current.injectJavaScript(
+      `window.aplicarMarcacoes && window.aplicarMarcacoes(${JSON.stringify(
+        JSON.stringify(porPagina)
+      )}); true;`
+    );
+  }, [marcacoesDoLivro, html]);
 
   const jaAplicouContinuarAoAbrirRef = useRef(false);
   useEffect(() => {
@@ -858,6 +1228,21 @@ export default function TelaLeitura() {
         return;
       }
 
+      if (dados.tipo === 'selecaoTexto') {
+        setSelecaoAtual({ pagina: dados.pagina, texto: dados.texto, retangulos: dados.retangulos });
+        return;
+      }
+
+      if (dados.tipo === 'selecaoLimpa') {
+        setSelecaoAtual(null);
+        return;
+      }
+
+      if (dados.tipo === 'tocouDestaque' && typeof dados.id === 'string') {
+        setDestaqueSelecionadoId(dados.id);
+        return;
+      }
+
       if (dados.tipo === 'navegacaoConcluida' && typeof dados.pagina === 'number') {
         if (timeoutSeguroSliderRef.current) {
           clearTimeout(timeoutSeguroSliderRef.current);
@@ -927,6 +1312,127 @@ export default function TelaLeitura() {
     }, TIMEOUT_FALLBACK_DESBLOQUEIO_SLIDER_MS);
   }
 
+  // ---- Ações do menu contextual de seleção de texto ----
+  function limparSelecaoNaWebview() {
+    webviewRef.current?.injectJavaScript('window.limparSelecao && window.limparSelecao(); true;');
+  }
+
+  function tratarDestacar(cor: string) {
+    if (!livro || !selecaoAtual) return;
+    adicionarDestaque(livro.id, selecaoAtual.pagina, selecaoAtual.texto, selecaoAtual.retangulos, cor);
+    limparSelecaoNaWebview();
+    setSelecaoAtual(null);
+  }
+
+  function tratarIniciarNotaDaSelecao() {
+    if (!selecaoAtual) return;
+    setNotaEmEdicao({
+      modo: 'criar',
+      pagina: selecaoAtual.pagina,
+      texto: selecaoAtual.texto,
+      retangulos: selecaoAtual.retangulos,
+    });
+    setSelecaoAtual(null);
+  }
+
+  function tratarCopiar() {
+    if (!selecaoAtual) return;
+    webviewRef.current?.injectJavaScript(
+      `navigator.clipboard && navigator.clipboard.writeText(${JSON.stringify(
+        selecaoAtual.texto
+      )}); true;`
+    );
+    limparSelecaoNaWebview();
+    setSelecaoAtual(null);
+  }
+
+  // ---- Ações do menu de um destaque já existente ----
+  function tratarAlterarCorDestaque(cor: string) {
+    if (!destaqueAberto) return;
+    atualizarDestaque(destaqueAberto.id, { cor });
+  }
+
+  function tratarExcluirDestaqueAberto() {
+    if (!destaqueAberto) return;
+    removerDestaque(destaqueAberto.id);
+    setDestaqueSelecionadoId(null);
+  }
+
+  function tratarNotaDoDestaqueAberto() {
+    if (!destaqueAberto) return;
+    if (notaVinculadaAoDestaqueAberto) {
+      setNotaEmEdicao({
+        modo: 'editar',
+        notaId: notaVinculadaAoDestaqueAberto.id,
+        pagina: notaVinculadaAoDestaqueAberto.pagina,
+        texto: notaVinculadaAoDestaqueAberto.texto,
+        retangulos: notaVinculadaAoDestaqueAberto.retangulos,
+        conteudoInicial: notaVinculadaAoDestaqueAberto.conteudo,
+      });
+    } else {
+      setNotaEmEdicao({
+        modo: 'criar',
+        destaqueId: destaqueAberto.id,
+        pagina: destaqueAberto.pagina,
+        texto: destaqueAberto.texto,
+        retangulos: destaqueAberto.retangulos,
+      });
+    }
+    setDestaqueSelecionadoId(null);
+  }
+
+  // ---- Editor de nota (criação e edição) ----
+  function tratarSalvarNota(conteudo: string) {
+    if (!livro || !notaEmEdicao) return;
+    if (notaEmEdicao.modo === 'criar') {
+      adicionarNota(
+        livro.id,
+        notaEmEdicao.pagina,
+        notaEmEdicao.texto,
+        notaEmEdicao.retangulos,
+        conteudo,
+        notaEmEdicao.destaqueId
+      );
+    } else if (notaEmEdicao.notaId) {
+      atualizarNota(notaEmEdicao.notaId, conteudo);
+    }
+    setNotaEmEdicao(null);
+  }
+
+  function tratarExcluirNotaEmEdicao() {
+    if (notaEmEdicao?.notaId) removerNota(notaEmEdicao.notaId);
+    setNotaEmEdicao(null);
+  }
+
+  // ---- Marcações: navegar/excluir a partir da sub-aba dentro do Sumário ----
+  function navegarParaMarcacao(marcacao: Marcacao) {
+    // ALTERADO: guarda a página atual como âncora ANTES de pular,
+    // pra poder oferecer o "Voltar à pág. X" depois.
+    iniciarNavegacao(paginaAtualExibidaRef.current);
+
+    mudarVisaoPainel('padrao');
+    const retangulo = marcacao.tipo !== 'marcador' ? marcacao.retangulos[0] : null;
+    webviewRef.current?.injectJavaScript(
+      `window.irParaTrechoNaPagina && window.irParaTrechoNaPagina(${marcacao.pagina}, ${
+        retangulo ? JSON.stringify(retangulo) : 'null'
+      }); true;`
+    );
+    setPaginaAtualExibida(marcacao.pagina);
+  }
+
+  function excluirMarcacaoDaLista(marcacao: Marcacao) {
+    if (marcacao.tipo === 'marcador') removerMarcadorDaPagina(marcacao.livroId, marcacao.pagina);
+    else if (marcacao.tipo === 'destaque') removerDestaque(marcacao.id);
+    else removerNota(marcacao.id);
+  }
+
+  // ALTERADO: ações do botão de rollback
+  function tratarVoltarNavegacao() {
+    if (paginaAncora === null) return;
+    selecionarPagina(paginaAncora);
+    sairNavegacao();
+  }
+
   if (!livro) {
     return (
       <View style={styles.container}>
@@ -966,7 +1472,33 @@ export default function TelaLeitura() {
           >
             <Feather name="arrow-left" size={18} color={corTexto} />
           </Pressable>
+
+          <Pressable
+            style={[styles.botaoIconeTopo, { backgroundColor: corPapelComBrilho }]}
+            onPress={alternarMarcadorPaginaAtual}
+          >
+            {/* ALTERADO: Feather só tem bookmark outline (stroke).
+                Pra ficar "preenchido" quando ativo, troca pro ícone
+                sólido do MaterialIcons; inativo continua no outline
+                do Feather, mantendo o visual original. */}
+            {marcadorPaginaAtual ? (
+              <MaterialIcons name="bookmark" size={19} color={corTexto} />
+            ) : (
+              <Feather name="bookmark" size={18} color={corTexto} style={{ opacity: 0.85 }} />
+            )}
+          </Pressable>
         </View>
+      )}
+
+      {/* ALTERADO: botão de rollback de navegação */}
+      {controlesVisiveis && emNavegacao && paginaAncora !== null && (
+        <BotaoVoltarNavegacao
+          paginaAncora={paginaAncora}
+          corFundo={corPapelComBrilho}
+          corTexto={corTexto}
+          onVoltar={tratarVoltarNavegacao}
+          onFechar={sairNavegacao}
+        />
       )}
 
       {controlesVisiveis && controleFlutuanteVisivel && html && (
@@ -999,8 +1531,43 @@ export default function TelaLeitura() {
           onInicioArrasto={iniciarArrastoSlider}
           capitulos={capitulos}
           livroId={livro.id}
+          marcacoes={marcacoesDoLivro}
+          onNavegarMarcacao={navegarParaMarcacao}
+          onExcluirMarcacao={excluirMarcacaoDaLista}
         />
       )}
+
+      {/* ---- Sistema de marcações ---- */}
+      <MenuContextualTexto
+        visivel={!!selecaoAtual}
+        texto={selecaoAtual?.texto ?? ''}
+        onDestacar={tratarDestacar}
+        onAdicionarNota={tratarIniciarNotaDaSelecao}
+        onCopiar={tratarCopiar}
+        onFechar={() => {
+          limparSelecaoNaWebview();
+          setSelecaoAtual(null);
+        }}
+      />
+
+      <AcoesDestaque
+        visivel={!!destaqueAberto}
+        destaque={destaqueAberto}
+        notaVinculada={notaVinculadaAoDestaqueAberto}
+        onAlterarCor={tratarAlterarCorDestaque}
+        onNota={tratarNotaDoDestaqueAberto}
+        onExcluir={tratarExcluirDestaqueAberto}
+        onFechar={() => setDestaqueSelecionadoId(null)}
+      />
+
+      <EditorNota
+        visivel={!!notaEmEdicao}
+        trecho={notaEmEdicao?.texto ?? ''}
+        conteudoInicial={notaEmEdicao?.conteudoInicial}
+        onSalvar={tratarSalvarNota}
+        onCancelar={() => setNotaEmEdicao(null)}
+        onExcluir={notaEmEdicao?.modo === 'editar' ? tratarExcluirNotaEmEdicao : undefined}
+      />
     </View>
   );
 }
@@ -1023,6 +1590,8 @@ const styles = StyleSheet.create({
     top: 50,
     left: 20,
     zIndex: 10,
+    flexDirection: 'row',
+    gap: 10,
   },
   botaoIconeTopo: {
     width: 38,

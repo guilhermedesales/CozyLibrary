@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   View,
   Text,
@@ -35,12 +35,18 @@ import {
   ModoRolagemLeitura,
   TipoLeituraAutomatica,
 } from "@/types/leitura";
+import { Marcacao } from "@/types/marcacao";
 import { SliderBrilho } from "./SliderBrilho";
 import { SliderVelocidadeLeitura } from "./SliderVelocidadeLeitura";
 import { BarraProgressoPaginas } from "./BarraProgressoPaginas";
 
 export type VisaoPainelLeitura = "padrao" | "sumario" | "aparencia" | "leitura";
 type SubVisaoLeitura = "ajustes" | "estatisticas";
+// Sub-abas dentro de "Sumário" — capítulos (sumário navegável do PDF)
+// e marcações (marcadores/destaques/notas), no mesmo padrão de
+// "Ajustes"/"Estatísticas" dentro de "Leitura".
+type SubVisaoSumario = "capitulos" | "marcacoes";
+type CategoriaMarcacao = "todas" | "destaque" | "nota" | "marcador";
 
 interface Capitulo {
   titulo: string;
@@ -56,6 +62,9 @@ interface PainelInferiorLeituraProps {
   onInicioArrasto: () => void;
   capitulos: Capitulo[];
   livroId: string;
+  marcacoes: Marcacao[];
+  onNavegarMarcacao: (marcacao: Marcacao) => void;
+  onExcluirMarcacao: (marcacao: Marcacao) => void;
 }
 
 const OPCOES_ORIENTACAO: {
@@ -85,7 +94,6 @@ const OPCOES_TIPO_LEITURA_AUTOMATICA: {
   { chave: "rolar", rotulo: "Rolar suave" },
 ];
 
-// Ordem de exibição dos temas na tela de Aparência.
 const ORDEM_TEMAS: TemaLeitura[] = [
   "papel",
   "algodao",
@@ -94,6 +102,19 @@ const ORDEM_TEMAS: TemaLeitura[] = [
   "noturno",
   "escuro",
 ];
+
+const ABAS_MARCACOES: { chave: CategoriaMarcacao; rotulo: string }[] = [
+  { chave: "todas", rotulo: "Todas" },
+  { chave: "destaque", rotulo: "Destaques" },
+  { chave: "nota", rotulo: "Notas" },
+  { chave: "marcador", rotulo: "Marcadores" },
+];
+
+function iconePara(tipo: Marcacao["tipo"]): keyof typeof Feather.glyphMap {
+  if (tipo === "destaque") return "edit-2";
+  if (tipo === "nota") return "edit-3";
+  return "bookmark";
+}
 
 export function PainelInferiorLeitura({
   visao,
@@ -104,6 +125,9 @@ export function PainelInferiorLeitura({
   onInicioArrasto,
   capitulos,
   livroId,
+  marcacoes,
+  onNavegarMarcacao,
+  onExcluirMarcacao,
 }: PainelInferiorLeituraProps) {
   const { height: alturaTela, width: larguraTela } = useWindowDimensions();
   const paisagem = larguraTela > alturaTela;
@@ -113,6 +137,10 @@ export function PainelInferiorLeitura({
 
   const [subVisaoLeitura, setSubVisaoLeitura] =
     useState<SubVisaoLeitura>("ajustes");
+  const [subVisaoSumario, setSubVisaoSumario] =
+    useState<SubVisaoSumario>("capitulos");
+  const [categoriaMarcacao, setCategoriaMarcacao] =
+    useState<CategoriaMarcacao>("todas");
 
   const tema = useConfiguracaoLeituraStore((s) => s.tema);
   const brilho = useConfiguracaoLeituraStore((s) => s.brilho);
@@ -168,21 +196,9 @@ export function PainelInferiorLeitura({
     ? alturaTela * 0.55
     : alturaTela * 0.62;
 
-  // "Rolar suave" só faz sentido no modo de rolagem contínuo — no
-  // paginado não existe scroll. Se o modo de rolagem estiver em
-  // 'paginado', tratamos como 'pular' pra fins de exibição/cálculo,
-  // mesmo que o valor salvo no store ainda seja 'rolar' de uma sessão
-  // anterior. Isso é o que permite o MESMO slider de velocidade
-  // (10 níveis reais) valer tanto pro modo contínuo quanto pro
-  // paginado — antes, o paginado usava 3 botões fixos que davam a
-  // sensação de "ou muito lento ou muito rápido".
   const tipoEfetivo: TipoLeituraAutomatica =
     modoRolagem === "continuo" ? tipoLeituraAutomatica : "pular";
 
-  // Slider único de velocidade (proporção 0–1: devagar ↔ rápido) —
-  // usado nos dois modos de rolagem. Conversão exponencial (ver
-  // funções no topo do arquivo) pra distribuir a sensação de
-  // velocidade de forma uniforme ao longo do slider inteiro.
   const proporcaoVelocidadeAtual =
     tipoEfetivo === "rolar"
       ? velocidadeParaProporcaoRolar(velocidadeRolagemAutomaticaPxSegundo)
@@ -193,21 +209,11 @@ export function PainelInferiorLeitura({
       const valor = Math.round(proporcaoParaVelocidadeRolar(proporcao));
       definirVelocidadeRolagemAutomatica(valor);
     } else {
-      // Arredondamos pra 1 casa decimal (não pro inteiro) porque na
-      // ponta rápida da escala exponencial os valores ficam bem
-      // próximos uns dos outros em segundos absolutos (ex: 5.2s vs
-      // 5.8s) — arredondar pro inteiro ali faria vários pontos do
-      // slider colapsarem no mesmo valor de novo.
       const valor = Math.round(proporcaoParaSegundosPular(proporcao) * 10) / 10;
       definirVelocidadeLeituraAutomatica(valor);
     }
   }
 
-  // Estatísticas derivadas — usa só o total já salvo de sessões
-  // anteriores (a sessão em andamento é somada quando a tela de
-  // leitura fecha, ver TelaLeitura). Precisa de um mínimo de dado
-  // acumulado antes de mostrar velocidade/tempo restante, senão a
-  // estimativa fica sem sentido (ex: 1 página em 3 segundos).
   const dadosSuficientesParaEstimativa =
     estatisticas.tempoLeituraSegundos >= 60 && paginaAtual > 1;
   const velocidadeMediaPaginasPorHora = dadosSuficientesParaEstimativa
@@ -219,6 +225,36 @@ export function PainelInferiorLeitura({
       : Infinity;
   const progressoPercentual =
     totalPaginas > 0 ? Math.round((paginaAtual / totalPaginas) * 100) : 0;
+
+  // ---- Marcações: ordenação e filtro por categoria ----
+  const marcacoesOrdenadas = useMemo(
+    () =>
+      [...marcacoes].sort((a, b) => {
+        if (a.pagina !== b.pagina) return a.pagina - b.pagina;
+        const ya = a.tipo !== "marcador" ? a.retangulos[0]?.yProporcional ?? 0 : 0;
+        const yb = b.tipo !== "marcador" ? b.retangulos[0]?.yProporcional ?? 0 : 0;
+        return ya - yb;
+      }),
+    [marcacoes],
+  );
+
+  const contagensMarcacao = useMemo(
+    () => ({
+      todas: marcacoesOrdenadas.length,
+      destaque: marcacoesOrdenadas.filter((m) => m.tipo === "destaque").length,
+      nota: marcacoesOrdenadas.filter((m) => m.tipo === "nota").length,
+      marcador: marcacoesOrdenadas.filter((m) => m.tipo === "marcador").length,
+    }),
+    [marcacoesOrdenadas],
+  );
+
+  const marcacoesFiltradas = useMemo(
+    () =>
+      categoriaMarcacao === "todas"
+        ? marcacoesOrdenadas
+        : marcacoesOrdenadas.filter((m) => m.tipo === categoriaMarcacao),
+    [marcacoesOrdenadas, categoriaMarcacao],
+  );
 
   function irParaPagina(pagina: number) {
     onSelecionarPagina(pagina);
@@ -299,6 +335,63 @@ export function PainelInferiorLeitura({
             <View style={{ width: 28 }} />
           </View>
 
+          {visao === "sumario" && (
+            <View style={styles.subTabsLeitura}>
+              <Pressable
+                style={[
+                  styles.subTabLeitura,
+                  {
+                    backgroundColor:
+                      subVisaoSumario === "capitulos"
+                        ? corTexto
+                        : corTexto + "15",
+                  },
+                ]}
+                onPress={() => setSubVisaoSumario("capitulos")}
+              >
+                <Text
+                  style={[
+                    styles.textoOpcao,
+                    {
+                      color:
+                        subVisaoSumario === "capitulos"
+                          ? corPapelComBrilho
+                          : corTexto,
+                    },
+                  ]}
+                >
+                  Capítulos
+                </Text>
+              </Pressable>
+              <Pressable
+                style={[
+                  styles.subTabLeitura,
+                  {
+                    backgroundColor:
+                      subVisaoSumario === "marcacoes"
+                        ? corTexto
+                        : corTexto + "15",
+                  },
+                ]}
+                onPress={() => setSubVisaoSumario("marcacoes")}
+              >
+                <Text
+                  style={[
+                    styles.textoOpcao,
+                    {
+                      color:
+                        subVisaoSumario === "marcacoes"
+                          ? corPapelComBrilho
+                          : corTexto,
+                    },
+                  ]}
+                >
+                  Marcações ({contagensMarcacao.todas})
+                </Text>
+              </Pressable>
+            </View>
+          )}
+
           {visao === "leitura" && (
             <View style={styles.subTabsLeitura}>
               <Pressable
@@ -360,7 +453,7 @@ export function PainelInferiorLeitura({
             showsVerticalScrollIndicator={false}
             style={styles.scrollExpandido}
           >
-            {visao === "sumario" && (
+            {visao === "sumario" && subVisaoSumario === "capitulos" && (
               <>
                 {capitulos.length === 0 ? (
                   <View style={styles.conteudoVazio}>
@@ -393,6 +486,111 @@ export function PainelInferiorLeitura({
                     </Pressable>
                   ))
                 )}
+                <View style={{ height: 12 }} />
+              </>
+            )}
+
+            {visao === "sumario" && subVisaoSumario === "marcacoes" && (
+              <>
+                <View style={styles.linhaAbasMarcacoes}>
+                  {ABAS_MARCACOES.map((aba) => {
+                    const ativa = categoriaMarcacao === aba.chave;
+                    return (
+                      <Pressable
+                        key={aba.chave}
+                        style={[
+                          styles.chipAbaMarcacao,
+                          {
+                            backgroundColor: ativa
+                              ? corTexto
+                              : corTexto + "15",
+                          },
+                        ]}
+                        onPress={() => setCategoriaMarcacao(aba.chave)}
+                      >
+                        <Text
+                          style={[
+                            styles.textoChipAbaMarcacao,
+                            { color: ativa ? corPapelComBrilho : corTexto },
+                          ]}
+                        >
+                          {aba.rotulo} ({contagensMarcacao[aba.chave]})
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                {marcacoesFiltradas.length === 0 ? (
+                  <View style={styles.conteudoVazio}>
+                    <Feather
+                      name="bookmark"
+                      size={26}
+                      color={corTexto + "50"}
+                    />
+                    <Text
+                      style={[styles.textoVazio, { color: corTextoFraco }]}
+                    >
+                      Nenhuma marcação ainda.
+                    </Text>
+                  </View>
+                ) : (
+                  marcacoesFiltradas.map((item) => (
+                    <Pressable
+                      key={item.id}
+                      style={styles.itemMarcacao}
+                      onPress={() => onNavegarMarcacao(item)}
+                    >
+                      <View
+                        style={[
+                          styles.iconeItemMarcacao,
+                          { backgroundColor: corTexto + "12" },
+                          item.tipo === "destaque" && {
+                            backgroundColor: item.cor + "55",
+                          },
+                        ]}
+                      >
+                        <Feather
+                          name={iconePara(item.tipo)}
+                          size={14}
+                          color={item.tipo === "destaque" ? "#2A1D12" : corTexto}
+                        />
+                      </View>
+                      <View style={styles.conteudoItemMarcacao}>
+                        <Text
+                          style={[
+                            styles.paginaItemMarcacao,
+                            { color: corTextoFraco },
+                          ]}
+                        >
+                          Página {item.pagina}
+                        </Text>
+                        {item.tipo !== "marcador" && (
+                          <Text
+                            style={[
+                              styles.textoItemMarcacao,
+                              { color: corTexto },
+                            ]}
+                            numberOfLines={2}
+                          >
+                            {item.tipo === "nota" ? item.conteudo : item.texto}
+                          </Text>
+                        )}
+                      </View>
+                      <Pressable
+                        hitSlop={8}
+                        onPress={() => onExcluirMarcacao(item)}
+                      >
+                        <Feather
+                          name="trash-2"
+                          size={16}
+                          color={corTextoFraco}
+                        />
+                      </Pressable>
+                    </Pressable>
+                  ))
+                )}
+                <View style={{ height: 12 }} />
               </>
             )}
 
@@ -631,18 +829,6 @@ export function PainelInferiorLeitura({
                   Velocidade
                 </Text>
 
-                {/*
-                  Slider único de 10 níveis (proporção 0-1, convertida
-                  com escala exponencial) — vale tanto pro modo
-                  CONTÍNUO quanto pro PAGINADO. Antes, o modo paginado
-                  usava 3 botões fixos (Lenta/Média/Rápida) que davam
-                  saltos de ~40-50% de uma opção pra outra, sensação
-                  de "só muito lento ou muito rápido". `tipoEfetivo`
-                  já cuida de tratar "paginado" como "pular" tanto no
-                  cálculo de `proporcaoVelocidadeAtual` quanto em
-                  `tratarMudancaVelocidade`, então nenhuma lógica nova
-                  precisa entrar aqui.
-                */}
                 <View style={styles.containerSliderVelocidade}>
                   <SliderVelocidadeLeitura
                     valor={proporcaoVelocidadeAtual}
@@ -650,10 +836,6 @@ export function PainelInferiorLeitura({
                     corDestaque={corTexto}
                     corIcone={corTextoFraco}
                     formatarRotulo={(nivel) => {
-                      // Mostra o valor REAL por trás do nível — serve tanto pra dar
-                      // contexto útil ao usuário (não só "nível 6", mas o que isso
-                      // significa) quanto pra confirmar visualmente que os 10
-                      // níveis realmente mapeiam pra 10 valores diferentes.
                       const proporcaoDoNivel = (nivel - 1) / 9;
                       if (tipoEfetivo === "rolar") {
                         const pxPorSegundo = Math.round(
@@ -1017,6 +1199,47 @@ const styles = StyleSheet.create({
   paginaItemCapitulo: {
     fontSize: 12,
     fontWeight: "600",
+  },
+  linhaAbasMarcacoes: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+    marginBottom: 14,
+  },
+  chipAbaMarcacao: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 14,
+  },
+  textoChipAbaMarcacao: {
+    fontSize: 11,
+    fontWeight: "600",
+  },
+  itemMarcacao: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: "rgba(0,0,0,0.06)",
+  },
+  iconeItemMarcacao: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  conteudoItemMarcacao: {
+    flex: 1,
+  },
+  paginaItemMarcacao: {
+    fontSize: 11,
+    fontWeight: "700",
+    marginBottom: 2,
+  },
+  textoItemMarcacao: {
+    fontSize: 13,
   },
   gradeEstatisticas: {
     flexDirection: "row",

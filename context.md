@@ -169,7 +169,9 @@ Usado pela tela inicial (`src/app/index.tsx`) para:
 - react-native-webview + PDF.js (processamento e leitura de PDF, e agora
   também todo o cenário 3D — escolhido por ser 100% compatível com Expo
   Go, sem exigir Dev Build).
-- @expo/vector-icons (ícones, set `Feather`)
+- @expo/vector-icons (ícones, sets `Feather` e `MaterialIcons` — este
+  último usado especificamente para o ícone de marcador de página
+  preenchido, já que `Feather` só tem a versão outline do bookmark).
 
 **Decisão importante:** o projeto roda inteiramente no **Expo Go** por
 escolha do desenvolvedor (não tem emulador local, prefere não gerar Dev
@@ -191,7 +193,9 @@ components/ → componentes React, organizados por domínio
 cenario/ → cenário 3D (CenaWebGL.tsx + subpasta webgl/ com os
 scripts por responsabilidade — ver seção acima)
 livro/ → componentes de UI relacionados ao livro (painel, editor de lombada)
-pdf/ → processamento/leitura de PDF via WebView
+pdf/ → processamento/leitura de PDF via WebView, sistema de
+marcações (marcador/destaque/nota) e navegação
+temporária (ver seção "Sistema de marcações" abaixo)
 navegacao/ → navbar em pílula
 hooks/ → hooks customizados
 stores/ → stores Zustand
@@ -201,6 +205,70 @@ utils/ → funções utilitárias puras
 
 - Alias de import: `@/` aponta para `src/` (configurado em `babel.config.js`
   e `tsconfig.json`).
+
+## ⚠️ Sistema de marcações (marcador / destaque / nota)
+
+Store: `useMarcacoesStore.ts` (Zustand, expõe só o array bruto
+`marcacoes` — filtragem por livro/página/tipo sempre via `useMemo` no
+componente consumidor, seguindo a regra geral de Zustand do projeto).
+Tipos em `src/types/marcacao.ts` (`Marcador`, `Destaque`, `Nota`, união
+`Marcacao`). Notas podem existir sem destaque vinculado e vice-versa —
+excluir um nunca exclui o outro (`destaqueId` é opcional em `Nota`).
+
+**Fluxo de criação:**
+- Seleção de texto no PDF → `MenuContextualTexto` (barra flutuante, não
+  mais um `Modal` de tela cheia — trocado assim especificamente pra não
+  bloquear os puxadores nativos de seleção do WebView, que ficam por
+  baixo) → Destacar (1 toque, cor já escolhida na própria barra) ou
+  Nota (abre `EditorNota` com o trecho selecionado como contexto).
+- Marcador de página: botão na barra superior (`barraTopo`), 1 por
+  página, alterna com o `alternarMarcadorPaginaAtual`.
+
+**Fluxo de edição (destaque já existente):** tocar em cima da marcação
+renderizada no PDF dispara `{tipo:'tocouDestaque', id}` da WebView →
+abre `AcoesDestaque` (bottom sheet) com opções de mudar cor, editar/criar
+nota vinculada, excluir. **Bug corrigido nessa feature:** a camada de
+marcações (`.camada-marcacoes`) tinha z-index MENOR que a camada de
+texto do PDF.js (`.camada-texto`) — como a camada de texto cobre a
+página inteira (mesmo transparente), ela roubava todo clique antes de
+chegar no listener do próprio destaque, então o popup de edição nunca
+abria depois de criado. Corrigido invertendo os z-index (marcações
+acima do texto). **Se o texto realçável parar de responder a clique de
+novo no futuro, essa é a primeira coisa a checar.**
+
+**Marcador de página preenchido quando ativo:** `Feather` só tem o
+ícone `bookmark` na versão outline (stroke) — não existe uma variante
+preenchida no set. Resolvido usando `MaterialIcons` (`@expo/vector-icons`)
+para o estado ativo (ícone sólido, cor `#E3B23C`) e mantendo `Feather`
+outline pro estado inativo. Qualquer ícone futuro que precise de um
+estado "preenchido" claramente diferente do outline deve checar se
+`Feather` cobre isso antes de tentar simular preenchimento via estilo
+(borda grossa, fundo colorido etc. — não fica bom).
+
+## ⚠️ Navegação temporária / rollback (`useNavegacaoTemporaria`)
+
+Hook genérico em `src/hooks/useNavegacaoTemporaria.ts` — **não é
+específico de marcações**, foi desenhado assim de propósito pra ser
+reaproveitado por qualquer feature que precise de "pulei pra outro
+lugar do documento, deixa eu voltar pro que eu tava lendo antes".
+Guarda só `emNavegacao` (bool) e `paginaAncora` (number | null).
+
+Regra importante embutida no hook: se o usuário já está em modo
+navegação e pula pra uma SEGUNDA marcação sem voltar antes, a âncora
+original **não é sobrescrita** — o objetivo é sempre voltar pro ponto
+real de leitura, não pro meio de um pulo anterior.
+
+UI: `BotaoVoltarNavegacao.tsx` — pill flutuante no topo da tela de
+leitura ("Voltar à pág. X"), aparece quando `emNavegacao` é `true`.
+Tocar no corpo volta direto pra `paginaAncora` e sai do modo navegação;
+tocar no "x" descarta o rollback sem mover a página.
+
+Uso atual: `navegarParaMarcacao` (chamado ao tocar numa marcação na
+sub-aba "Marcações" do Sumário) chama `iniciarNavegacao(paginaAtual)`
+antes de pular. **Próximo consumidor planejado: busca avançada** (ainda
+não implementada) — ao pular pra um resultado de busca, deve chamar
+esse mesmo hook do mesmo jeito. Não recriar lógica de rollback
+específica pra busca; importar e usar `useNavegacaoTemporaria` de novo.
 
 ## Armadilhas já resolvidas (não repetir)
 
@@ -283,6 +351,25 @@ utils/ → funções utilitárias puras
     explícita, capturando o estado de origem no exato frame em que o
     alvo muda — não um lerp contínuo sem noção de duração.
 
+18. **Camadas sobrepostas dentro da WebView do leitor de PDF: a ordem de
+    z-index decide quem recebe o clique, não a intenção lógica do
+    elemento.** A camada de texto do PDF.js cobre a página inteira (span
+    por span, todos transparentes) — se ela tiver z-index maior que a
+    camada de marcações por baixo, TODO clique em cima de um destaque é
+    interceptado pela camada de texto antes de chegar no listener do
+    destaque, mesmo sem nenhum erro visível no console. Ao adicionar
+    qualquer nova camada sobreposta dentro do leitor (ex: futura camada
+    de anotação livre/desenho), pensar explicitamente em qual camada
+    "vence" o toque em cada região, não assumir que a mais nova por
+    padrão fica por cima do jeito certo.
+
+19. **Ícone "preenchido" nem sempre existe no set de ícones usado.**
+    `Feather` (set padrão do projeto) só tem `bookmark` outline, sem
+    variante sólida. Antes de tentar simular preenchimento via estilo
+    customizado (fundo, borda grossa), checar se outro set já instalado
+    (`@expo/vector-icons` inclui vários — `MaterialIcons`,
+    `Ionicons` etc.) já tem a variante sólida pronta.
+
 ## Progresso atual (MVP)
 
 **Concluído:**
@@ -349,6 +436,24 @@ utils/ → funções utilitárias puras
   arrastável, velocidade ajustável via slider de 10 níveis com escala
   exponencial, estatísticas de leitura por livro. Marcadores de capítulo
   na barra de progresso.
+- **Sistema de marcações completo** (marcador de página / destaque /
+  nota — ver seção "Sistema de marcações" acima): criação via seleção
+  de texto (`MenuContextualTexto`, barra flutuante não-modal pra não
+  bloquear puxadores nativos de seleção), **edição de destaque já
+  existente tocando na marcação renderizada no PDF** (`AcoesDestaque` —
+  mudar cor, criar/editar nota vinculada, excluir; exigiu corrigir
+  z-index entre camada de texto e camada de marcações, que antes
+  bloqueava o clique), sub-aba "Marcações" dentro do Sumário com filtro
+  por tipo e navegação direta pro trecho (com flash de destaque),
+  marcador de página com ícone preenchido (`MaterialIcons`) quando
+  ativo em vez de outline.
+- **Navegação temporária / rollback genérico**
+  (`useNavegacaoTemporaria` + `BotaoVoltarNavegacao`): ao pular pra uma
+  marcação a partir do Sumário, guarda a página de origem e mostra um
+  pill "Voltar à pág. X" até o usuário voltar ou descartar. Desenhado
+  de propósito como hook genérico, não específico de marcações — **a
+  feature de busca avançada (ainda não implementada) deve reusar esse
+  mesmo hook** ao pular pra um resultado de busca, não recriar a lógica.
 - Navbar em pílula (`NavbarPilula.tsx`) com 3 abas: Configurações,
   Biblioteca (home), Perfil — telas de Configurações e Perfil ainda são
   placeholders vazios.
@@ -362,6 +467,10 @@ utils/ → funções utilitárias puras
   no iOS, gesto de voltar do Android) — o `useFocusEffect` deve cobrir
   os três por depender de foco de navegação, não de um evento
   específico, mas vale confirmar visualmente.
+- Validar em device físico que tocar num destaque bem pequeno/fino (uma
+  única palavra curta) ainda abre o `AcoesDestaque` de forma confiável
+  — a hitbox da `<div class="marca-destaque">` segue exatamente o
+  retângulo do texto, sem padding extra de toque.
 
 **Em andamento / próximos passos:**
 - Reintroduzir efeito de relevo/desgaste mais elaborado (a versão atual
@@ -372,6 +481,8 @@ utils/ → funções utilitárias puras
 - Telas de Configurações e Perfil (hoje placeholders).
 - Melhorar distribuição visual dos livros na prateleira.
 - Modelos `.glb`/objetos decorativos para mobília.
+- **Busca avançada** (reusará `useNavegacaoTemporaria` para o rollback
+  de "voltar pra onde eu tava" — ver seção dedicada acima).
 
 **Adiado para depois do MVP:**
 - Sistema de busca (usará gênero/favorito/nome do painel).

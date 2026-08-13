@@ -53,7 +53,7 @@ export function BarraProgressoPaginas({
   // "move" seguintes NÃO recomputamos a partir da posição do toque de
   // novo — usamos `gestureState.dx` (delta acumulado desde o início
   // do gesto, calculado de forma estável pelo próprio PanResponder) e
-  // somamos a este valor inicial. Reamostrar a posição a cada evento
+  // somamos a este valor inicial. Remostrar a posição a cada evento
   // é o que causava o "pulo"/teleporte quando o gesto competia
   // com outro responder por perto.
   const proporcaoInicioGestoRef = useRef(0);
