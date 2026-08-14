@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { View, Text, Pressable, StyleSheet, Modal, ActivityIndicator, ScrollView, PanResponder, Animated } from 'react-native';
+import { View, Text, Pressable, StyleSheet, Modal, ActivityIndicator, ScrollView, useWindowDimensions } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import {
   consultarDicionario,
@@ -27,6 +27,21 @@ interface DicionarioSheetProps {
 // texto que já alimenta destaque/nota (textoSelecionado vem de
 // `selecaoAtual` na tela de leitura) — não existe um segundo sistema
 // de captura de seleção aqui.
+//
+// ESTRUTURA IMPORTANTE: o fundo escurecido (Pressable, fecha ao
+// tocar) e a folha (View comum, sem Pressable) são IRMÃOS dentro de
+// um container comum — a folha NÃO é filha do Pressable de fundo.
+// Como a folha é renderizada por cima (depois, na ordem do JSX) e
+// cobre fisicamente sua própria área, qualquer toque dentro dela é
+// capturado por ela mesma e nunca chega ao Pressable de fundo por
+// baixo — isso é hit-testing padrão do React Native, não depende de
+// nenhum responder do sistema de gestos.
+//
+// Isso é o que permite o ScrollView interno funcionar sem nenhuma
+// disputa: como a folha não é um Pressable/Touchable, não existe
+// nenhum "Pressability" competindo pelo responder com o ScrollView —
+// o scroll negocia o gesto livremente, sem ancestral algum tentando
+// segurar o toque pra si.
 export function DicionarioSheet({
   visivel,
   textoSelecionado,
@@ -39,47 +54,8 @@ export function DicionarioSheet({
   const [estado, setEstado] = useState<EstadoConsultaDicionario>({ tipo: 'idle' });
   const abortControllerRef = useRef<AbortController | null>(null);
 
-  // Posição vertical da folha, usada só pro gesto de arrastar pra
-  // fechar. Sempre volta a 0 quando o sheet reabre.
-  const posicaoY = useRef(new Animated.Value(0)).current;
-
-  useEffect(() => {
-    if (visivel) posicaoY.setValue(0);
-  }, [visivel]);
-
-  // PanResponder aplicado SÓ na alça e no cabeçalho (não no
-  // ScrollView do meio, pra não brigar com o scroll do conteúdo).
-  // Arrasta pra baixo acompanha o dedo; solta com pouco arraste volta
-  // pro lugar; solta com arraste suficiente (ou velocidade alta)
-  // fecha o sheet.
-  const panResponder = useRef(
-    PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: (_evento, gesto) => Math.abs(gesto.dy) > 4,
-      onPanResponderMove: (_evento, gesto) => {
-        if (gesto.dy > 0) posicaoY.setValue(gesto.dy);
-      },
-      onPanResponderRelease: (_evento, gesto) => {
-        const ULTRAPASSOU_LIMIAR = gesto.dy > 100 || gesto.vy > 0.8;
-        if (ULTRAPASSOU_LIMIAR) {
-          Animated.timing(posicaoY, {
-            toValue: 600,
-            duration: 180,
-            useNativeDriver: true,
-          }).start(() => {
-            posicaoY.setValue(0);
-            onFechar();
-          });
-        } else {
-          Animated.spring(posicaoY, {
-            toValue: 0,
-            useNativeDriver: true,
-            bounciness: 4,
-          }).start();
-        }
-      },
-    })
-  ).current;
+  const { height: alturaTela } = useWindowDimensions();
+  const alturaMaximaFolha = alturaTela * 0.7;
 
   // Dispara a consulta sempre que o sheet abre com um texto novo.
   // Cancela qualquer consulta anterior ainda em voo antes de começar
@@ -145,26 +121,31 @@ export function DicionarioSheet({
 
   return (
     <Modal visible={visivel} transparent animationType="slide" onRequestClose={onFechar}>
-      <Pressable style={styles.fundo} onPress={onFechar}>
-        <Animated.View
+      <View style={styles.container}>
+        {/* Fundo escurecido: SÓ ele é Pressable. Cobre a tela toda,
+            mas fica ATRÁS da folha na ordem de toque, já que a folha
+            é renderizada depois dele e sobrepõe fisicamente sua
+            própria área. */}
+        <Pressable style={styles.overlay} onPress={onFechar} />
+
+        {/* Folha: View comum, SEM Pressable/onPress. Não precisa
+            "bloquear" toque nenhum — ela já bloqueia naturalmente por
+            estar visualmente em cima do overlay. */}
+        <View
           style={[
             styles.folha,
-            { backgroundColor: corFundo, transform: [{ translateY: posicaoY }] },
+            { backgroundColor: corFundo, height: alturaMaximaFolha },
           ]}
-          onStartShouldSetResponder={() => true}
-          onTouchEnd={(e) => e.stopPropagation()}
         >
-          <View {...panResponder.panHandlers}>
-            <View style={[styles.alca, { backgroundColor: corTexto + '25' }]} />
+          <View style={[styles.alca, { backgroundColor: corTexto + '25' }]} />
 
-            <View style={styles.cabecalho}>
-              <Text style={[styles.tituloPalavra, { color: corTexto }]} numberOfLines={2}>
-                {normalizarSelecao(textoSelecionado)}
-              </Text>
-              <Pressable hitSlop={10} onPress={onFechar}>
-                <Feather name="x" size={20} color={corTextoSecundario} />
-              </Pressable>
-            </View>
+          <View style={styles.cabecalho}>
+            <Text style={[styles.tituloPalavra, { color: corTexto }]} numberOfLines={2}>
+              {normalizarSelecao(textoSelecionado)}
+            </Text>
+            <Pressable hitSlop={10} onPress={onFechar}>
+              <Feather name="x" size={20} color={corTextoSecundario} />
+            </Pressable>
           </View>
 
           <ScrollView style={styles.scroll} showsVerticalScrollIndicator={false}>
@@ -268,21 +249,28 @@ export function DicionarioSheet({
               </>
             )}
           </ScrollView>
-        </Animated.View>
-      </Pressable>
+        </View>
+      </View>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
-  fundo: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'flex-end' },
+  container: {
+    flex: 1,
+    justifyContent: 'flex-end',
+  },
+  overlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0,0,0,0.4)',
+  },
   folha: {
     borderTopLeftRadius: 22,
     borderTopRightRadius: 22,
     paddingHorizontal: 20,
     paddingTop: 10,
     paddingBottom: 28,
-    maxHeight: '70%',
+    overflow: 'hidden',
   },
   alca: {
     width: 36,
@@ -304,6 +292,7 @@ const styles = StyleSheet.create({
     marginRight: 12,
   },
   scroll: {
+    flex: 1,
     marginTop: 8,
   },
   fonetica: {
