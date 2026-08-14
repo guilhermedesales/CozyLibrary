@@ -270,6 +270,32 @@ não implementada) — ao pular pra um resultado de busca, deve chamar
 esse mesmo hook do mesmo jeito. Não recriar lógica de rollback
 específica pra busca; importar e usar `useNavegacaoTemporaria` de novo.
 
+## Dicionário (DicionarioSheet)
+
+- Fonte: Wikcionário em português (`pt.wiktionary.org`), via API REST
+  do MediaWiki (`/w/rest.php/v1/page/{palavra}`).
+- Toda a lógica de acesso e parsing vive em
+  `services/dictionary/dictionaryService.ts`. A UI (`DicionarioSheet`)
+  só conhece o formato interno `ResultadoDicionario`
+  (`dictionaryTypes.ts`) — nunca o Wikitexto ou o JSON bruto da API.
+- Requer os headers `User-Agent` e `Api-User-Agent` em toda chamada
+  (exigência da Wikimedia; sem eles a API responde 403 em ambientes
+  React Native, que não enviam User-Agent por padrão como um browser
+  faz).
+- Formas flexionadas (ex: "brilhavam", "juntos") são resolvidas
+  automaticamente para o lema (ex: "brilhar", "junto"), buscando o
+  ÚLTIMO link `[[...]]` da definição — resolução limitada a 1 nível,
+  sem lematização genérica. `palavra` no resultado sempre mostra a
+  forma originalmente consultada, mesmo quando a definição vem do lema.
+- Cache em memória por `idioma:palavra`; suporta cancelamento via
+  `AbortSignal` (evita resultado antigo sobrescrever consulta nova).
+- Sinônimos (`DefinicaoDicionario.sinonimos`) ainda não são extraídos
+  — campo existe no tipo mas fica sempre `undefined` (a associação
+  "De X:" com o índice da definição no Wikitexto é frágil demais pra
+  extrair com confiança hoje).
+- `DicionarioSheet` suporta fechar arrastando a alça/cabeçalho pra
+  baixo (PanResponder), além de tocar no fundo ou no X.
+
 ## Armadilhas já resolvidas (não repetir)
 
 1. **Zustand + React 19**: nunca retornar `.filter()`/`.map()`/objeto criado

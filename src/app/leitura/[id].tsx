@@ -19,6 +19,7 @@ import { MenuContextualTexto } from '@/components/pdf/MenuContextualTexto';
 import { AcoesDestaque } from '@/components/pdf/AcoesDestaque';
 import { EditorNota } from '@/components/pdf/EditorNota';
 import { BotaoVoltarNavegacao } from '@/components/pdf/BotaoVoltarNavegacao';
+import { DicionarioSheet } from '@/components/pdf/DicionarioSheet';
 import { TipoLeituraAutomatica } from '@/types/leitura';
 import { Destaque, Marcacao, Nota, RetanguloRelativo } from '@/types/marcacao';
 import {
@@ -119,17 +120,11 @@ function gerarHtmlLeitor(
       z-index: 999;
     }
 
-    /* ---- Camada de texto (seleção real do PDF.js) ---- */
     .camada-texto {
       position: absolute;
       inset: 0;
       overflow: hidden;
       line-height: 1;
-      /* ALTERADO: era z-index 5, ficava ACIMA da camada de
-         marcações e roubava todo clique em cima de um destaque
-         antes dele chegar no listener do próprio destaque — por
-         isso não dava pra reabrir o popup de edição depois de criado.
-         Agora fica ABAIXO (z-index 4 vs 5 da camada de marcações). */
       z-index: 4;
     }
     .camada-texto span {
@@ -143,11 +138,9 @@ function gerarHtmlLeitor(
       background: rgba(90,150,255,0.35);
     }
 
-    /* ---- Camada de marcações (destaques renderizados) ---- */
     .camada-marcacoes {
       position: absolute;
       inset: 0;
-      /* ALTERADO: era 4, agora fica acima da camada de texto (5) */
       z-index: 5;
       pointer-events: none;
     }
@@ -946,6 +939,13 @@ export default function TelaLeitura() {
 
   const [destaqueSelecionadoId, setDestaqueSelecionadoId] = useState<string | null>(null);
 
+  // ALTERADO: estado do painel de dicionário. Guarda só o texto que
+  // será consultado — a normalização/decisão de suportar ou não
+  // acontece dentro do DicionarioSheet, reaproveitando o MESMO
+  // `selecaoAtual` que já alimenta destaque/nota (nenhum novo sistema
+  // de captura de seleção).
+  const [dicionarioAberto, setDicionarioAberto] = useState<{ texto: string } | null>(null);
+
   const destaqueAberto = useMemo<Destaque | null>(
     () =>
       (marcacoesDoLivro.find(
@@ -984,9 +984,6 @@ export default function TelaLeitura() {
     paginaAtualExibidaRef.current = paginaAtualExibida;
   }, [paginaAtualExibida]);
 
-  // ALTERADO: rollback de navegação (Sumário -> marcação -> "voltar
-  // pra onde eu tava"). Genérico, reaproveitado depois pela busca
-  // avançada.
   const { emNavegacao, paginaAncora, iniciarNavegacao, sairNavegacao } = useNavegacaoTemporaria();
 
   const marcadorPaginaAtual = useMemo(
@@ -1346,6 +1343,16 @@ export default function TelaLeitura() {
     setSelecaoAtual(null);
   }
 
+  // ALTERADO: abre o painel de dicionário. NÃO limpa a seleção nem
+  // fecha o menu contextual sozinho — o usuário pode fechar o
+  // dicionário e continuar com a mesma seleção pra destacar/anotar
+  // logo em seguida (seção 28 do pedido: dicionário coexiste com
+  // marcações, não "consome" a seleção).
+  function tratarAbrirDicionario() {
+    if (!selecaoAtual) return;
+    setDicionarioAberto({ texto: selecaoAtual.texto });
+  }
+
   // ---- Ações do menu de um destaque já existente ----
   function tratarAlterarCorDestaque(cor: string) {
     if (!destaqueAberto) return;
@@ -1406,8 +1413,6 @@ export default function TelaLeitura() {
 
   // ---- Marcações: navegar/excluir a partir da sub-aba dentro do Sumário ----
   function navegarParaMarcacao(marcacao: Marcacao) {
-    // ALTERADO: guarda a página atual como âncora ANTES de pular,
-    // pra poder oferecer o "Voltar à pág. X" depois.
     iniciarNavegacao(paginaAtualExibidaRef.current);
 
     mudarVisaoPainel('padrao');
@@ -1426,7 +1431,6 @@ export default function TelaLeitura() {
     else removerNota(marcacao.id);
   }
 
-  // ALTERADO: ações do botão de rollback
   function tratarVoltarNavegacao() {
     if (paginaAncora === null) return;
     selecionarPagina(paginaAncora);
@@ -1477,12 +1481,8 @@ export default function TelaLeitura() {
             style={[styles.botaoIconeTopo, { backgroundColor: corPapelComBrilho }]}
             onPress={alternarMarcadorPaginaAtual}
           >
-            {/* ALTERADO: Feather só tem bookmark outline (stroke).
-                Pra ficar "preenchido" quando ativo, troca pro ícone
-                sólido do MaterialIcons; inativo continua no outline
-                do Feather, mantendo o visual original. */}
             {marcadorPaginaAtual ? (
-              <MaterialIcons name="bookmark" size={19} color={corTexto} />
+              <MaterialIcons name="bookmark" size={19} color="#E3B23C" />
             ) : (
               <Feather name="bookmark" size={18} color={corTexto} style={{ opacity: 0.85 }} />
             )}
@@ -1490,7 +1490,6 @@ export default function TelaLeitura() {
         </View>
       )}
 
-      {/* ALTERADO: botão de rollback de navegação */}
       {controlesVisiveis && emNavegacao && paginaAncora !== null && (
         <BotaoVoltarNavegacao
           paginaAncora={paginaAncora}
@@ -1544,6 +1543,7 @@ export default function TelaLeitura() {
         onDestacar={tratarDestacar}
         onAdicionarNota={tratarIniciarNotaDaSelecao}
         onCopiar={tratarCopiar}
+        onDicionario={tratarAbrirDicionario}
         onFechar={() => {
           limparSelecaoNaWebview();
           setSelecaoAtual(null);
@@ -1567,6 +1567,19 @@ export default function TelaLeitura() {
         onSalvar={tratarSalvarNota}
         onCancelar={() => setNotaEmEdicao(null)}
         onExcluir={notaEmEdicao?.modo === 'editar' ? tratarExcluirNotaEmEdicao : undefined}
+      />
+
+      {/* ALTERADO: painel de dicionário — respeita o tema atual do
+          leitor (corPapelComBrilho/corTexto vêm de useCorPapelLeitura,
+          o mesmo hook que já pinta a página e a barra inferior) */}
+      <DicionarioSheet
+        visivel={!!dicionarioAberto}
+        textoSelecionado={dicionarioAberto?.texto ?? ''}
+        corFundo={corPapelComBrilho}
+        corTexto={corTexto}
+        corTextoSecundario={corTexto + '90'}
+        corDestaque={corTexto}
+        onFechar={() => setDicionarioAberto(null)}
       />
     </View>
   );

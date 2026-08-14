@@ -9,6 +9,8 @@ interface MenuContextualTextoProps {
   onDestacar: (cor: string) => void;
   onAdicionarNota: () => void;
   onCopiar: () => void;
+  // ALTERADO: nova ação de dicionário
+  onDicionario: () => void;
   onFechar: () => void;
 }
 
@@ -30,6 +32,7 @@ export function MenuContextualTexto({
   onDestacar,
   onAdicionarNota,
   onCopiar,
+  onDicionario,
   onFechar,
 }: MenuContextualTextoProps) {
   const [corSelecionada, setCorSelecionada] = useState<string>(COR_DESTAQUE_PADRAO);
@@ -81,6 +84,11 @@ export function MenuContextualTexto({
             <Feather name="copy" size={15} color="#EFE6D8" />
             <Text style={styles.textoBotaoAcao}>Copiar</Text>
           </Pressable>
+          {/* ALTERADO: novo botão de dicionário */}
+          <Pressable style={styles.botaoAcao} onPress={onDicionario}>
+            <Feather name="book-open" size={15} color="#EFE6D8" />
+            <Text style={styles.textoBotaoAcao}>Dicionário</Text>
+          </Pressable>
           <Pressable style={styles.botaoFechar} onPress={onFechar} hitSlop={8}>
             <Feather name="x" size={16} color="rgba(239,230,216,0.6)" />
           </Pressable>
@@ -113,7 +121,7 @@ const styles = StyleSheet.create({
     paddingBottom: 10,
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.08)',
-    maxWidth: 320,
+    maxWidth: 340,
     shadowColor: '#000',
     shadowOpacity: 0.35,
     shadowRadius: 10,
@@ -147,6 +155,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    flexWrap: 'wrap',
     gap: 6,
   },
   botaoAcao: {
