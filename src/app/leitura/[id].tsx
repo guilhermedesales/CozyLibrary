@@ -122,7 +122,8 @@ function gerarHtmlLeitor(
 
     .camada-texto {
       position: absolute;
-      inset: 0;
+      left: 0;
+      top: 0;
       overflow: hidden;
       line-height: 1;
       z-index: 4;
@@ -140,7 +141,8 @@ function gerarHtmlLeitor(
 
     .camada-marcacoes {
       position: absolute;
-      inset: 0;
+      left: 0;
+      top: 0;
       z-index: 5;
       pointer-events: none;
     }
@@ -642,6 +644,11 @@ function gerarHtmlLeitor(
 
         camada.style.width = viewportCss.width + 'px';
         camada.style.height = viewportCss.height + 'px';
+        const camadaMarcacoes = camadasMarcacoesPorPagina[numeroPagina];
+        if (camadaMarcacoes) {
+          camadaMarcacoes.style.width = viewportCss.width + 'px';
+          camadaMarcacoes.style.height = viewportCss.height + 'px';
+        }
         camada.style.setProperty('--scale-factor', String(viewportCss.scale));
         camada.style.setProperty('--total-scale-factor', String(viewportCss.scale));
 
@@ -678,21 +685,21 @@ function gerarHtmlLeitor(
     const LIMIAR_MESMA_LINHA_PX = 3;
     const MARGEM_TOLERANCIA_PAGINA_PX = 2;
 
-    function normalizarRetangulos(rects, retanguloPagina, larguraPagina, alturaPagina) {
+    function normalizarRetangulos(rects, retanguloCamadaTexto, larguraCamadaTexto, alturaCamadaTexto) {
       const validos = rects
         .filter((r) => r.width >= LARGURA_MINIMA_RETANGULO_PX && r.height >= ALTURA_MINIMA_RETANGULO_PX)
         .map((r) => ({
-          left: r.left - retanguloPagina.left,
-          top: r.top - retanguloPagina.top,
-          right: r.right - retanguloPagina.left,
-          bottom: r.bottom - retanguloPagina.top,
+          left: r.left - retanguloCamadaTexto.left,
+          top: r.top - retanguloCamadaTexto.top,
+          right: r.right - retanguloCamadaTexto.left,
+          bottom: r.bottom - retanguloCamadaTexto.top,
         }))
         .filter(
           (r) =>
             r.left >= -MARGEM_TOLERANCIA_PAGINA_PX &&
             r.top >= -MARGEM_TOLERANCIA_PAGINA_PX &&
-            r.right <= larguraPagina + MARGEM_TOLERANCIA_PAGINA_PX &&
-            r.bottom <= alturaPagina + MARGEM_TOLERANCIA_PAGINA_PX
+            r.right <= larguraCamadaTexto + MARGEM_TOLERANCIA_PAGINA_PX &&
+            r.bottom <= alturaCamadaTexto + MARGEM_TOLERANCIA_PAGINA_PX
         );
 
       if (validos.length === 0) return [];
@@ -713,10 +720,10 @@ function gerarHtmlLeitor(
       });
 
       return linhas.map((r) => ({
-        xProporcional: r.left / larguraPagina,
-        yProporcional: r.top / alturaPagina,
-        larguraProporcional: (r.right - r.left) / larguraPagina,
-        alturaProporcional: (r.bottom - r.top) / alturaPagina,
+        xProporcional: r.left / larguraCamadaTexto,
+        yProporcional: r.top / alturaCamadaTexto,
+        larguraProporcional: (r.right - r.left) / larguraCamadaTexto,
+        alturaProporcional: (r.bottom - r.top) / alturaCamadaTexto,
       }));
     }
 
@@ -728,9 +735,9 @@ function gerarHtmlLeitor(
       const placeholder = document.querySelector('.pagina-placeholder[data-numero-pagina="' + numeroPagina + '"]');
       if (!placeholder) return;
 
-      const retanguloPlaceholder = placeholder.getBoundingClientRect();
-      const largura = retanguloPlaceholder.width;
-      const altura = retanguloPlaceholder.height;
+      const retanguloCamadaMarcacoes = camada.getBoundingClientRect();
+      const largura = retanguloCamadaMarcacoes.width;
+      const altura = retanguloCamadaMarcacoes.height;
       if (largura <= 0 || altura <= 0) return;
 
       lista.forEach((item) => {
@@ -791,17 +798,24 @@ function gerarHtmlLeitor(
 
       const numeroPagina = parseInt(placeholder.dataset.numeroPagina, 10);
 
-      const retanguloPagina = placeholder.getBoundingClientRect();
-      const larguraPagina = retanguloPagina.width;
-      const alturaPagina = retanguloPagina.height;
-      if (larguraPagina <= 0 || alturaPagina <= 0) return;
+      const camadaTexto = camadasTextoPorPagina[numeroPagina];
+      if (!camadaTexto) return;
+      const retanguloCamadaTexto = camadaTexto.getBoundingClientRect();
+      const larguraCamadaTexto = retanguloCamadaTexto.width;
+      const alturaCamadaTexto = retanguloCamadaTexto.height;
+      if (larguraCamadaTexto <= 0 || alturaCamadaTexto <= 0) return;
 
       const rectsBrutos = Array.from(range.getClientRects());
-      const retangulos = normalizarRetangulos(rectsBrutos, retanguloPagina, larguraPagina, alturaPagina);
+      const retangulos = normalizarRetangulos(
+        rectsBrutos,
+        retanguloCamadaTexto,
+        larguraCamadaTexto,
+        alturaCamadaTexto
+      );
       if (retangulos.length === 0) return;
 
       if (DEBUG_SELECAO_ATIVO) {
-        var camadaTextoDebug = camadasTextoPorPagina[numeroPagina];
+        var camadaTextoDebug = camadaTexto;
         var spanSelecionadoDebug = nodoInicial && nodoInicial.nodeName === 'SPAN'
           ? nodoInicial
           : (nodoInicial ? nodoInicial.closest('span') : null);
@@ -828,7 +842,7 @@ function gerarHtmlLeitor(
     // completo das metricas geometricas no instante exato da selecao -
     // pra comparar uma selecao BOA com uma RUIM sem depender de
     // suposicao. Ativar/desativar via window.ativarDebugSelecao(bool).
-    var DEBUG_SELECAO_ATIVO = true;
+    var DEBUG_SELECAO_ATIVO = false;
 
     window.ativarDebugSelecao = function (ativo) {
       DEBUG_SELECAO_ATIVO = !!ativo;
