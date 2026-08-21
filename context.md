@@ -389,7 +389,9 @@ específica pra busca; importar e usar `useNavegacaoTemporaria` de novo.
     "vence" o toque em cada região, não assumir que a mais nova por
     padrão fica por cima do jeito certo.
 
-19. **Ícone "preenchido" nem sempre existe no set de ícones usado.**
+20. **Seleção/destaque do PDF deve usar a mesma origem geométrica da text layer, não a caixa externa da página.** A seleção nativa vem de `Range.getClientRects()` em coordenadas de viewport do navegador para spans da `.camada-texto`; se esses retângulos forem normalizados contra `.pagina-placeholder` enquanto a text layer estiver deslocada/redimensionada por regras CSS sobre-restritas (`inset` + `width/height`) ou por diferenças subpixel entre camadas, o destaque fica proporcionalmente desalinhado. A regra é: `.camada-texto` e `.camada-marcacoes` ficam ancoradas em `left:0/top:0` com o mesmo `viewportCss` do PDF.js; retângulos selecionados são convertidos para proporções usando o `getBoundingClientRect()` da text layer, e a renderização dos destaques usa o `getBoundingClientRect()` da camada de marcações. Nunca corrigir com offsets mágicos, DPR manual ou z-index.
+
+21. **Ícone "preenchido" nem sempre existe no set de ícones usado.**
     `Feather` (set padrão do projeto) só tem `bookmark` outline, sem
     variante sólida. Antes de tentar simular preenchimento via estilo
     customizado (fundo, borda grossa), checar se outro set já instalado
