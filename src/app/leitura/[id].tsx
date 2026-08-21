@@ -52,7 +52,7 @@ function gerarHtmlLeitor(
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@4.0.379/legacy/build/pdf.min.js"></script>
   <style>
     html, body {
       margin: 0;
@@ -167,7 +167,7 @@ function gerarHtmlLeitor(
   <script>
     const { pdfjsLib } = globalThis;
     pdfjsLib.GlobalWorkerOptions.workerSrc =
-      'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+      'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.0.379/legacy/build/pdf.worker.min.js';
 
     const PAGINA_INICIAL = ${paginaInicial};
     const MARGEM_LATERAL_PX = 4;
@@ -176,11 +176,40 @@ function gerarHtmlLeitor(
     const LIMIAR_SWIPE_PX = 50;
     const LIMIAR_SWIPE_VERTICAL_MAX_PX = 60;
 
+    function larguraDisponivelCssAtual() {
+      return window.innerWidth - MARGEM_LATERAL_PX * 2;
+    }
+
+    // Espera a largura da WebView se estabilizar antes de calcular o
+    // layout inicial. Em alguns dispositivos/momentos de carregamento,
+    // o container nativo da WebView ainda não tinha assumido seu
+    // tamanho final quando este script começava a rodar — isso fazia
+    // a escala inicial (escalaCss) ser calculada com uma largura
+    // TRANSITÓRIA errada. Como nem sempre um 'resize' disparava depois
+    // pra corrigir, o desalinhamento entre texto selecionável e página
+    // visível ficava permanente pelo resto da sessão — proporcional ao
+    // tamanho do erro de medição inicial. É isso que explica o padrão
+    // observado: às vezes perfeito, às vezes levemente torto, às vezes
+    // bem torto, sem relação com o conteúdo do PDF em si.
+    async function aguardarLarguraEstavel() {
+      let ultimaLargura = larguraDisponivelCssAtual();
+      for (let tentativa = 0; tentativa < 6; tentativa++) {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+        const larguraAgora = larguraDisponivelCssAtual();
+        if (larguraAgora > 0 && Math.abs(larguraAgora - ultimaLargura) < 1) {
+          return larguraAgora;
+        }
+        ultimaLargura = larguraAgora;
+      }
+      return ultimaLargura;
+    }
+
     let documento = null;
     let paginasCache = {};
     let canvasesPorPagina = {};
     let camadasTextoPorPagina = {};
     let camadasMarcacoesPorPagina = {};
+    let geracaoRenderTextoPorPagina = {};
     let viewportBase = null;
     let escalaCss = 1;
     let escalaRenderizacao = 1;
@@ -228,11 +257,11 @@ function gerarHtmlLeitor(
         el.classList.toggle('pagina-ativa', parseInt(el.dataset.numeroPagina, 10) === numero);
       });
       const canvas = canvasesPorPagina[numero];
-      if (canvas) renderizarPaginaNoCanvas(numero, canvas);
+      if (canvas) renderizarPaginaNoCanvas(numero, canvas).then(() => garantirTextoEDestaquesRenderizados(numero));
       const vizinhaAnterior = canvasesPorPagina[numero - 1];
-      if (vizinhaAnterior) renderizarPaginaNoCanvas(numero - 1, vizinhaAnterior);
+      if (vizinhaAnterior) renderizarPaginaNoCanvas(numero - 1, vizinhaAnterior).then(() => garantirTextoEDestaquesRenderizados(numero - 1));
       const vizinhaSeguinte = canvasesPorPagina[numero + 1];
-      if (vizinhaSeguinte) renderizarPaginaNoCanvas(numero + 1, vizinhaSeguinte);
+      if (vizinhaSeguinte) renderizarPaginaNoCanvas(numero + 1, vizinhaSeguinte).then(() => garantirTextoEDestaquesRenderizados(numero + 1));
     }
 
     window.definirModoRolagem = function (modo) {
@@ -505,19 +534,31 @@ function gerarHtmlLeitor(
       }
     }
 
-    async function renderizarPaginaNoCanvas(numeroPagina, canvas) {
+    async function renderizarPaginaNoCanvas(numeroPagina, canvas, escalaOverride) {
       if (canvas.dataset.renderizado === '1' || canvas.dataset.renderizando === '1') return;
       canvas.dataset.renderizando = '1';
       const pagina = paginasCache[numeroPagina] || (paginasCache[numeroPagina] = await documento.getPage(numeroPagina));
-      const viewport = pagina.getViewport({ scale: escalaRenderizacao });
-      canvas.width = viewport.width;
-      canvas.height = viewport.height;
+      const escalaUsada = escalaOverride || escalaRenderizacao;
+      const viewport = pagina.getViewport({ scale: escalaUsada });
 
+      // Desenha tudo num canvas OFFSCREEN primeiro. O canvas VISÍVEL só
+      // é tocado depois que o novo conteúdo já está pronto — evita o
+      // "flash" em branco que acontecia porque reatribuir
+      // canvas.width/height limpa o canvas instantaneamente, ANTES do
+      // novo desenho estar pronto (havia um await no meio do caminho).
       const camadaOffscreen = document.createElement('canvas');
       camadaOffscreen.width = viewport.width;
       camadaOffscreen.height = viewport.height;
       await pagina.render({ canvasContext: camadaOffscreen.getContext('2d'), viewport }).promise;
 
+      const temImagem = await detectarSeTemImagem(pagina);
+
+      // Só agora, com o novo conteúdo pronto, tocamos no canvas
+      // visível: redimensionar + desenhar acontece em sequência
+      // síncrona (sem await no meio), então o navegador nunca chega a
+      // pintar um frame intermediário em branco.
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
       const ctxFinal = canvas.getContext('2d');
       const usaInversaoDeCor = filtroTextoAtual.indexOf('invert') !== -1;
 
@@ -533,37 +574,88 @@ function gerarHtmlLeitor(
         ctxFinal.globalCompositeOperation = 'source-over';
       }
 
-      const temImagem = await detectarSeTemImagem(pagina);
       canvas.dataset.temImagem = temImagem ? '1' : '0';
       aplicarFiltroNoCanvas(canvas);
 
       canvas.dataset.renderizado = '1';
       canvas.dataset.renderizando = '0';
+    }
 
-      renderizarCamadaTexto(numeroPagina).then(() => desenharDestaquesDaPagina(numeroPagina));
+    // Orquestrador único: canvas primeiro, depois texto, depois
+    // destaques — nessa ordem, sempre pelo mesmo caminho.
+    async function garantirTextoEDestaquesRenderizados(numeroPagina) {
+      await renderizarCamadaTexto(numeroPagina);
+      desenharDestaquesDaPagina(numeroPagina);
     }
 
     async function renderizarCamadaTexto(numeroPagina) {
       const camada = camadasTextoPorPagina[numeroPagina];
       if (!camada || camada.dataset.renderizada === '1') return;
       camada.dataset.renderizada = '1';
-      const escalaNoMomento = escalaCss;
+
+      const geracaoAtual = (geracaoRenderTextoPorPagina[numeroPagina] || 0) + 1;
+      geracaoRenderTextoPorPagina[numeroPagina] = geracaoAtual;
+
       try {
         const pagina = paginasCache[numeroPagina] || (paginasCache[numeroPagina] = await documento.getPage(numeroPagina));
-        const viewportCss = pagina.getViewport({ scale: escalaNoMomento });
+
+        if (geracaoRenderTextoPorPagina[numeroPagina] !== geracaoAtual) return;
+
+        // CAUSA RAIZ DO DESALINHAMENTO INTERMITENTE: antes, a escala usada
+        // pra dimensionar esta camada vinha da variavel global escalaCss,
+        // lida no instante em que esta funcao RETOMAVA depois do await
+        // acima. Como escalaCss pode ter sido alterada por um
+        // recalcularLayout() (resize, ResizeObserver de assentamento
+        // inicial da WebView, mudanca de orientacao) ENQUANTO esta funcao
+        // estava suspensa, o valor lido aqui podia divergir do valor usado
+        // pra dimensionar o .pagina-placeholder (via CSS) no momento em
+        // que ele foi de fato posicionado na tela.
+        //
+        // Como esta camada usa inset:0 (preenche o placeholder) E
+        // tambem um width/height explicito em px, essa divergência
+        // sobre-restringia a caixa (CSS 2.1 par. 10.3.7): o navegador
+        // ignora 'left'/'top' e os recalcula a partir do width/height
+        // explicito - deslocando a camada de texto (e a selecao nativa
+        // do navegador, que vive dentro dela) por uma distancia
+        // PROPORCIONAL ao tamanho da divergência. Isso e exatamente o
+        // padrao relatado: as vezes perfeito, as vezes um pouco torto,
+        // as vezes muito torto, sem relação com o conteudo do PDF.
+        //
+        // Correcao: nunca ler escalaCss aqui. Em vez disso, medimos a
+        // largura REAL e AO VIVO do placeholder (getBoundingClientRect) -
+        // exatamente a mesma caixa que o canvas preenche via
+        // width:100%/height:100%, que NUNCA sofre desse problema porque
+        // nunca tem width/height explicitos conflitando com inset:0.
+        // Ancorando a camada de texto na mesma medicao ao vivo que rege o
+        // canvas, as duas ficam garantidamente no mesmo sistema de
+        // coordenadas, nao importa o que aconteceu antes deste ponto.
+        const placeholder = document.querySelector(
+          '.pagina-placeholder[data-numero-pagina="' + numeroPagina + '"]'
+        );
+        if (!placeholder) return;
+        const retanguloPlaceholder = placeholder.getBoundingClientRect();
+        if (retanguloPlaceholder.width <= 0 || retanguloPlaceholder.height <= 0) return;
+
+        const viewportBase1x = pagina.getViewport({ scale: 1 });
+        const escalaReal = retanguloPlaceholder.width / viewportBase1x.width;
+        const viewportCss = pagina.getViewport({ scale: escalaReal });
+
         camada.style.width = viewportCss.width + 'px';
         camada.style.height = viewportCss.height + 'px';
-
         camada.style.setProperty('--scale-factor', String(viewportCss.scale));
         camada.style.setProperty('--total-scale-factor', String(viewportCss.scale));
 
         const conteudoTexto = await pagina.getTextContent();
+        if (geracaoRenderTextoPorPagina[numeroPagina] !== geracaoAtual) return;
+
         camada.innerHTML = '';
         await pdfjsLib.renderTextLayer({
           textContentSource: conteudoTexto,
           container: camada,
           viewport: viewportCss,
         }).promise;
+
+        if (geracaoRenderTextoPorPagina[numeroPagina] !== geracaoAtual) return;
       } catch (erro) {
         // PDF sem texto extraível — a seleção não fica disponível.
       }
@@ -708,12 +800,206 @@ function gerarHtmlLeitor(
       const retangulos = normalizarRetangulos(rectsBrutos, retanguloPagina, larguraPagina, alturaPagina);
       if (retangulos.length === 0) return;
 
+      if (DEBUG_SELECAO_ATIVO) {
+        var camadaTextoDebug = camadasTextoPorPagina[numeroPagina];
+        var spanSelecionadoDebug = nodoInicial && nodoInicial.nodeName === 'SPAN'
+          ? nodoInicial
+          : (nodoInicial ? nodoInicial.closest('span') : null);
+        if (camadaTextoDebug) {
+          diagnosticarSelecao(numeroPagina, placeholder, camadaTextoDebug, range, spanSelecionadoDebug);
+        }
+      }
+
       window.ReactNativeWebView.postMessage(JSON.stringify({
         tipo: 'selecaoTexto',
         pagina: numeroPagina,
         texto,
         retangulos,
       }));
+
+    }
+
+    // ============================================================
+    // INSTRUMENTACAO TEMPORARIA DE DIAGNOSTICO (selecao de texto)
+    // ============================================================
+    // NAO E UMA CORRECAO. Desenha, na tela, as caixas reais de cada
+    // camada envolvida na selecao (pagina, canvas, camada de texto,
+    // span, Range) com cores diferentes, e manda pro RN um snapshot
+    // completo das metricas geometricas no instante exato da selecao -
+    // pra comparar uma selecao BOA com uma RUIM sem depender de
+    // suposicao. Ativar/desativar via window.ativarDebugSelecao(bool).
+    var DEBUG_SELECAO_ATIVO = true;
+
+    window.ativarDebugSelecao = function (ativo) {
+      DEBUG_SELECAO_ATIVO = !!ativo;
+      if (!DEBUG_SELECAO_ATIVO) limparDebugSelecao();
+    };
+
+    var containerDebug = null;
+    function obterContainerDebug() {
+      if (containerDebug) return containerDebug;
+      containerDebug = document.createElement('div');
+      containerDebug.id = 'debug-overlay';
+      containerDebug.style.position = 'fixed';
+      containerDebug.style.inset = '0';
+      containerDebug.style.pointerEvents = 'none';
+      containerDebug.style.zIndex = '99999';
+      document.body.appendChild(containerDebug);
+      return containerDebug;
+    }
+
+    function limparDebugSelecao() {
+      if (containerDebug) containerDebug.innerHTML = '';
+    }
+
+    function desenharRetanguloDebug(rect, cor, rotulo) {
+      if (!rect) return;
+      var container = obterContainerDebug();
+      var div = document.createElement('div');
+      div.style.position = 'fixed';
+      div.style.left = rect.left + 'px';
+      div.style.top = rect.top + 'px';
+      div.style.width = rect.width + 'px';
+      div.style.height = rect.height + 'px';
+      div.style.border = '2px solid ' + cor;
+      div.style.boxSizing = 'border-box';
+      div.style.pointerEvents = 'none';
+      container.appendChild(div);
+
+      if (rotulo) {
+        var etiqueta = document.createElement('div');
+        etiqueta.textContent = rotulo;
+        etiqueta.style.position = 'fixed';
+        etiqueta.style.left = rect.left + 'px';
+        etiqueta.style.top = (rect.top - 14) + 'px';
+        etiqueta.style.fontSize = '10px';
+        etiqueta.style.fontFamily = 'monospace';
+        etiqueta.style.color = cor;
+        etiqueta.style.background = 'rgba(0,0,0,0.6)';
+        etiqueta.style.padding = '0 2px';
+        etiqueta.style.pointerEvents = 'none';
+        container.appendChild(etiqueta);
+      }
+    }
+
+    function retanguloParaJson(rect) {
+      if (!rect) return null;
+      return {
+        left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom,
+        width: rect.width, height: rect.height,
+      };
+    }
+
+    // Painel textual fixo no canto com os deltas mais importantes ja
+    // calculados - da pra ver o problema sem precisar puxar log do
+    // Metro/remote debugger.
+    var painelDebug = null;
+    function obterPainelDebug() {
+      if (painelDebug) return painelDebug;
+      painelDebug = document.createElement('div');
+      painelDebug.style.position = 'fixed';
+      painelDebug.style.left = '4px';
+      painelDebug.style.bottom = '4px';
+      painelDebug.style.maxWidth = '96vw';
+      painelDebug.style.fontSize = '9px';
+      painelDebug.style.fontFamily = 'monospace';
+      painelDebug.style.color = '#0f0';
+      painelDebug.style.background = 'rgba(0,0,0,0.85)';
+      painelDebug.style.padding = '6px';
+      painelDebug.style.zIndex = '100000';
+      painelDebug.style.whiteSpace = 'pre';
+      painelDebug.style.pointerEvents = 'none';
+      document.body.appendChild(painelDebug);
+      return painelDebug;
+    }
+
+    function diagnosticarSelecao(numeroPagina, placeholder, camadaTexto, range, spanSelecionado) {
+      var pageRect = placeholder.getBoundingClientRect();
+      var canvas = canvasesPorPagina[numeroPagina];
+      var canvasRect = canvas ? canvas.getBoundingClientRect() : null;
+      var textLayerRect = camadaTexto.getBoundingClientRect();
+      var spanRect = spanSelecionado ? spanSelecionado.getBoundingClientRect() : null;
+      var rangeRect = range.getBoundingClientRect();
+      var rangeRects = Array.from(range.getClientRects()).map(retanguloParaJson);
+
+      limparDebugSelecao();
+      desenharRetanguloDebug(pageRect, '#2d9cdb', 'PAGINA');
+      desenharRetanguloDebug(canvasRect, '#00e0ff', 'CANVAS');
+      desenharRetanguloDebug(textLayerRect, '#27ae60', 'TEXTLAYER');
+      if (spanRect) desenharRetanguloDebug(spanRect, '#9b51e0', 'SPAN');
+      desenharRetanguloDebug(rangeRect, '#eb5757', 'RANGE');
+      rangeRects.forEach(function (r, i) {
+        desenharRetanguloDebug(r, '#f2c94c', 'RECT' + i);
+      });
+
+      var pagina = paginasCache[numeroPagina];
+      var viewportPdf = pagina ? pagina.getViewport({ scale: escalaCss }) : null;
+
+      var fontesCarregadas = [];
+      try {
+        document.fonts.forEach(function (f) {
+          fontesCarregadas.push({ family: f.family, status: f.status });
+        });
+      } catch (e) {
+        fontesCarregadas = ['erro ao ler document.fonts: ' + e.message];
+      }
+
+      var dados = {
+        numeroPagina: numeroPagina,
+        fontesCarregadas: fontesCarregadas,
+        timestamp: Date.now(),
+        pageRect: retanguloParaJson(pageRect),
+        canvasRect: retanguloParaJson(canvasRect),
+        textLayerRect: retanguloParaJson(textLayerRect),
+        spanRect: retanguloParaJson(spanRect),
+        rangeBoundingRect: retanguloParaJson(rangeRect),
+        rangeClientRects: rangeRects,
+        canvas: canvas ? {
+          width: canvas.width, height: canvas.height,
+          clientWidth: canvas.clientWidth, clientHeight: canvas.clientHeight,
+          offsetWidth: canvas.offsetWidth, offsetHeight: canvas.offsetHeight,
+        } : null,
+        textLayer: {
+          clientWidth: camadaTexto.clientWidth, clientHeight: camadaTexto.clientHeight,
+          offsetWidth: camadaTexto.offsetWidth, offsetHeight: camadaTexto.offsetHeight,
+          styleWidth: camadaTexto.style.width, styleHeight: camadaTexto.style.height,
+          scaleFactorVar: camadaTexto.style.getPropertyValue('--scale-factor'),
+        },
+        scale: {
+          viewportScalePdf: viewportPdf ? viewportPdf.scale : null,
+          escalaCss: escalaCss,
+          escalaRenderizacao: escalaRenderizacao,
+          devicePixelRatio: window.devicePixelRatio || 1,
+          visualViewportScale: window.visualViewport ? window.visualViewport.scale : null,
+        },
+        scroll: { scrollX: window.scrollX, scrollY: window.scrollY },
+        viewport: {
+          innerWidth: window.innerWidth, innerHeight: window.innerHeight,
+          visualViewportWidth: window.visualViewport ? window.visualViewport.width : null,
+          visualViewportHeight: window.visualViewport ? window.visualViewport.height : null,
+        },
+        modoRolagemAtual: modoRolagemAtual,
+      };
+
+      var painel = obterPainelDebug();
+      var deltaCanvasTexto = canvasRect
+        ? 'canvas-vs-textLayer dLeft=' + (canvasRect.left - textLayerRect.left).toFixed(2) +
+          ' dTop=' + (canvasRect.top - textLayerRect.top).toFixed(2) +
+          ' dW=' + (canvasRect.width - textLayerRect.width).toFixed(2) +
+          ' dH=' + (canvasRect.height - textLayerRect.height).toFixed(2)
+        : 'canvas ausente';
+      var deltaSpanRange = spanRect
+        ? 'span-vs-range dLeft=' + (spanRect.left - rangeRect.left).toFixed(2) +
+          ' dTop=' + (spanRect.top - rangeRect.top).toFixed(2)
+        : 'span ausente';
+      var deltaPaginaTexto = 'pagina-vs-textLayer dLeft=' + (pageRect.left - textLayerRect.left).toFixed(2) +
+        ' dTop=' + (pageRect.top - textLayerRect.top).toFixed(2);
+
+      painel.textContent =
+        'pag ' + numeroPagina + ' escala=' + escalaCss.toFixed(4) + ' dpr=' + (window.devicePixelRatio || 1) + '\\n' +
+        deltaPaginaTexto + '\\n' + deltaCanvasTexto + '\\n' + deltaSpanRange;
+
+      window.ReactNativeWebView.postMessage(JSON.stringify({ tipo: 'debugSelecao', dados: dados }));
     }
 
     window.limparSelecao = function () {
@@ -735,17 +1021,18 @@ function gerarHtmlLeitor(
         el.style.height = viewportCss.height + 'px';
 
         const canvas = canvasesPorPagina[numeroPagina];
-        const jaEstavaRenderizado = !!(canvas && canvas.dataset.renderizado === '1');
-        if (canvas && jaEstavaRenderizado) {
+        if (canvas && canvas.dataset.renderizado === '1') {
           canvas.dataset.renderizado = '0';
         }
 
         const camadaTexto = camadasTextoPorPagina[numeroPagina];
         if (camadaTexto) camadaTexto.dataset.renderizada = '0';
-
-        if (jaEstavaRenderizado) {
-          renderizarCamadaTexto(numeroPagina).then(() => desenharDestaquesDaPagina(numeroPagina));
-        }
+        // Removida a chamada direta a renderizarCamadaTexto daqui —
+        // era o segundo caminho de disparo que causava a corrida.
+        // observarTodosPlaceholders(), chamado no fim desta função,
+        // já vai reconectar o IntersectionObserver e refazer
+        // canvas+texto juntos, pelo único caminho unificado, pras
+        // páginas que estiverem visíveis agora.
       });
 
       capturarPosicoesDosPlaceholders();
@@ -761,6 +1048,29 @@ function gerarHtmlLeitor(
         window.irParaPagina(paginaFixar);
       }, 200);
     });
+
+    // Rede de segurança adicional: ResizeObserver captura mudanças de
+    // tamanho do container nativo da WebView com mais confiabilidade
+    // do que o evento 'resize' do window, que em alguns cenários não
+    // dispara para esse tipo de mudança. Reusa o mesmo debounce e o
+    // mesmo recalcularLayout() do fluxo de resize normal.
+    if (typeof ResizeObserver !== 'undefined') {
+      let ultimaLarguraObservada = null;
+      const observadorTamanho = new ResizeObserver(() => {
+        if (!documento) return;
+        const larguraAtual = larguraDisponivelCssAtual();
+        if (ultimaLarguraObservada !== null && Math.abs(larguraAtual - ultimaLarguraObservada) < 1) return;
+        ultimaLarguraObservada = larguraAtual;
+
+        if (timeoutDebounceResize) clearTimeout(timeoutDebounceResize);
+        timeoutDebounceResize = setTimeout(() => {
+          const paginaFixar = modoRolagemAtual === 'paginado' ? paginaAtualEnviada : (calcularPaginaVisivel() || PAGINA_INICIAL);
+          recalcularLayout();
+          window.irParaPagina(paginaFixar);
+        }, 200);
+      });
+      observadorTamanho.observe(document.documentElement);
+    }
 
     async function extrairCapitulos() {
       try {
@@ -789,6 +1099,44 @@ function gerarHtmlLeitor(
       }
     }
 
+    let zoomAtual = 1;
+    let timeoutDebounceZoom = null;
+    const ESCALA_MAXIMA_COM_ZOOM = 4; // teto pra não estourar memória em zoom extremo
+
+    function tratarMudancaZoom() {
+      if (!window.visualViewport) return;
+      const novoZoom = window.visualViewport.scale || 1;
+      if (Math.abs(novoZoom - zoomAtual) < 0.05) return; // ignora ruído mínimo
+      zoomAtual = novoZoom;
+
+      if (timeoutDebounceZoom) clearTimeout(timeoutDebounceZoom);
+      timeoutDebounceZoom = setTimeout(() => {
+        const escalaComZoom = Math.min(dpr * zoomAtual, ESCALA_MAXIMA_COM_ZOOM);
+
+        const paginasParaAtualizar =
+          modoRolagemAtual === 'paginado'
+            ? [paginaAtualEnviada - 1, paginaAtualEnviada, paginaAtualEnviada + 1]
+            : paginasInfo
+                .filter((info) => {
+                  const topoViewport = window.scrollY - info.altura;
+                  const baseViewport = window.scrollY + window.innerHeight + info.altura;
+                  return info.topo >= topoViewport && info.topo <= baseViewport;
+                })
+                .map((info) => info.numero);
+
+        paginasParaAtualizar.forEach((numeroPagina) => {
+          const canvas = canvasesPorPagina[numeroPagina];
+          if (!canvas) return;
+          canvas.dataset.renderizado = '0';
+          renderizarPaginaNoCanvas(numeroPagina, canvas, escalaComZoom);
+        });
+      }, 250);
+    }
+
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', tratarMudancaZoom);
+    }
+
     async function montar() {
       const dadosBinarios = atob('${base64Pdf}');
       const bytes = new Uint8Array(dadosBinarios.length);
@@ -799,7 +1147,7 @@ function gerarHtmlLeitor(
       const container = document.getElementById('paginas');
 
       dpr = Math.min(window.devicePixelRatio || 1, DPR_MAXIMO);
-      const larguraDisponivelCss = window.innerWidth - MARGEM_LATERAL_PX * 2;
+      const larguraDisponivelCss = await aguardarLarguraEstavel();
 
       const primeiraPagina = await documento.getPage(1);
       paginasCache[1] = primeiraPagina;
@@ -860,7 +1208,11 @@ function gerarHtmlLeitor(
             if (!entrada.isIntersecting) continue;
             const numeroPagina = parseInt(entrada.target.dataset.numeroPagina, 10);
             const canvas = canvasesPorPagina[numeroPagina];
-            if (canvas) renderizarPaginaNoCanvas(numeroPagina, canvas);
+            if (canvas) {
+              renderizarPaginaNoCanvas(numeroPagina, canvas).then(() =>
+                garantirTextoEDestaquesRenderizados(numeroPagina)
+              );
+            }
           }
         },
         { rootMargin: MARGEM_PRE_RENDERIZACAO }
@@ -999,6 +1351,13 @@ export default function TelaLeitura() {
       adicionarMarcador(livro.id, paginaAtualExibida);
     }
   }
+
+  useEffect(() => {
+  if (!webviewRef.current || !html || !__DEV__) return;
+  webviewRef.current.injectJavaScript(
+    'window.ativarDebugSelecao && window.ativarDebugSelecao(true); true;'
+  );
+}, [html]);
 
   // ---- Controle flutuante de leitura automática ----
   const [controleFlutuanteVisivel, setControleFlutuanteVisivel] = useState(false);
@@ -1260,6 +1619,11 @@ export default function TelaLeitura() {
         if (aguardandoConfirmacaoRef.current) {
           concluirSaida();
         }
+      }
+      if (dados.tipo === 'debugSelecao') {
+        console.log('[DEBUG_SELECAO] pagina=' + dados.dados.numeroPagina);
+        console.log(JSON.stringify(dados.dados, null, 2));
+        return;
       }
     } catch {
       // Mensagem em formato inesperado — ignora.
